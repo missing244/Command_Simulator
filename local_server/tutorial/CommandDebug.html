@@ -1302,23 +1302,26 @@
 					</div>
 					<div class="code">
 						<div class="code__bar">格式</div>
-						<pre><span class="kw">#testing</span>  &lt;TestTime:int&gt;  &lt;OpenWeb:bool&gt;
-           &lt;TestArea_x1:int&gt;  &lt;TestArea_y1:int&gt;  &lt;TestArea_z1:int&gt;
-           &lt;TestArea_x2:int&gt;  &lt;TestArea_y2:int&gt;  &lt;TestArea_z2:int&gt;</pre>
+						<pre><span class="ar">格式 1</span>  <span class="kw">#testing</span>  reset  &lt;ResetType:str&gt;
+<span class="ar">格式 2</span>  <span class="kw">#testing</span>  set_area  &lt;DimensionID:str&gt;
+	&lt;TestArea_x1:int&gt;  &lt;TestArea_y1:int&gt;  &lt;TestArea_z1:int&gt;
+	&lt;TestArea_x2:int&gt;  &lt;TestArea_y2:int&gt;  &lt;TestArea_z2:int&gt;
+<span class="ar">格式 3</span>  <span class="kw">#testing</span>  set_test  &lt;TestTime:int&gt;  &lt;OpenWeb:bool&gt;</pre>
 					</div>
 					<div class="params">
 						<div class="param">
-							<span class="param__name">TestTime</span>
+							<span class="param__name">ResetType</span>
 							<span class="param__text">
-								设定命令测试的总时长。当 test_time 设置时，所有命令设施开始运行，
-								在测试过程中会记录所有命令运行的反馈，测试时间到后会跳转至命令反馈页面。
+								重置测试环境，可选值：
+								<code>all_load_chunk</code> 卸载所有已加载区块，并释放区块实体在世界里的引用；
+								<code>all_scoreboard</code> 清空所有计分板；
+								<code>all_ticking_area</code> 清空所有常加载区域。
 							</span>
 						</div>
 						<div class="param">
-							<span class="param__name">OpenWeb</span>
+							<span class="param__name">DimensionID</span>
 							<span class="param__text">
-								设定命令测试完成后是否自动跳转命令反馈网页。每一次进入世界时都不会自动跳转，
-								需要用户设置布尔值开启自动跳转。
+								设定命令测试所记录的维度。可填 overworld，nether，the_end。
 							</span>
 						</div>
 						<div class="param">
@@ -1328,7 +1331,26 @@
 								可加载至反馈网页进行渲染。
 							</span>
 						</div>
+						<div class="param">
+							<span class="param__name">TestTime</span>
+							<span class="param__text">
+								设定命令测试的总时长。开始测试后所有命令设施开始运行，
+								测试过程中会记录所有命令运行的反馈，测试时间到后结束记录。
+							</span>
+						</div>
+						<div class="param">
+							<span class="param__name">OpenWeb</span>
+							<span class="param__text">
+								设定命令测试完成后是否自动跳转命令反馈网页。
+							</span>
+						</div>
 					</div>
+					<p>
+						三条命令配合使用：先用 <code>#testing reset ...</code> 清理测试环境，
+						再用 <code>#testing set_area ...</code> 设置测试区域，
+						最后用 <code>#testing set_test ...</code> 开始测试。
+						没有设置测试区域时也可以测试，只是不会记录区域快照。
+					</p>
 				</div>
 
 				<div class="cmd">

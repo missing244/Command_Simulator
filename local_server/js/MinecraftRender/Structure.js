@@ -87,7 +87,7 @@ class Block {
         if (states.constructor !== Object) throw new Error("方块对象states传参不正确")
 
         /*** 方块唯一英文标识符 * @type {String} */
-        this.identifier = id.startsWith("minecraft:") ? id : "minecraft:"+id
+        this.identifier = id.includes("minecraft:") ? id : "minecraft:"+id
         /*** 方块状态 * @type {Object} */
         this.states = { ...states }
         /*** 只读哈希 * @type {Number} */
