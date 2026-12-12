@@ -96,9 +96,12 @@ Command_Loot = [
     )
 ]
 
-#teleport和tp的Check_For_Blocks部分
+#teleport和tp的Check_For_Blocks部分（其后还可以再跟一个 forceProvidedPositionOnDimensionChange）
 Command_Teleport_Check_For_Blocks = [
-    BaseMatch.Enum("Check_For_Blocks","true","false").add_leaves( BaseMatch.END_NODE ),
+    BaseMatch.Enum("Check_For_Blocks","true","false").add_leaves(
+        BaseMatch.Enum("Force_Position_On_Dimension_Change","true","false").add_leaves( BaseMatch.END_NODE ),
+        BaseMatch.END_NODE
+    ),
     BaseMatch.END_NODE
 ]
 
@@ -580,7 +583,7 @@ Command_Tree = SpecialMatch.Command_Root().add_leaves( BaseMatch.KeyWord("Comman
     ),
     # function ✓ V
     BaseMatch.Char("Command","function").add_leaves(
-        BaseMatch.AnyString("Name_Filepath",terminator=" ").add_leaves( BaseMatch.END_NODE )
+        BaseMatch.AnyString("Function",terminator=" ").add_leaves( BaseMatch.END_NODE )
     ),
     # gamemode ✓ V
     BaseMatch.Char("Command","gamemode").add_leaves(
@@ -936,56 +939,64 @@ Command_Tree = SpecialMatch.Command_Root().add_leaves( BaseMatch.KeyWord("Comman
     ),
     # schedule ✓ V
     BaseMatch.Char("Command","schedule").add_leaves(
-        BaseMatch.Char("Argument","clear").set_version(1,21,40,"min").add_leaves(
-            BaseMatch.AnyString("Name_Filepath",terminator=" ").add_leaves( BaseMatch.END_NODE )
+        BaseMatch.Char("Mode","clear").set_version(1,21,40,"min").add_leaves(
+            BaseMatch.AnyString("Function", terminator=" ").add_leaves( BaseMatch.END_NODE )
         ),
-        BaseMatch.Char("Argument","on_area_loaded").add_leaves(
-            BaseMatch.Char("Argument","add").add_leaves(
+        BaseMatch.Char("Mode","on_area_loaded").add_leaves(
+            BaseMatch.Char("AreaLoadMode","add").add_leaves(
                 *SpecialMatch.Pos_Tree(
                     *SpecialMatch.Pos_Tree(
                         BaseMatch.AnyString("Function",terminator=" ").add_leaves( BaseMatch.END_NODE )
                     )
                 ),
-                BaseMatch.Char("Argument","circle").add_leaves(
+                BaseMatch.Char("AreaType","circle").add_leaves(
                     *SpecialMatch.Pos_Tree(
                         BaseMatch.Int("Radius", min_value=1, max_value=4).add_leaves(
                             BaseMatch.AnyString("Function",terminator=" ").add_leaves( BaseMatch.END_NODE )
                         )
                     )
                 ),
-                BaseMatch.Char("Argument","tickingarea").add_leaves(
+                BaseMatch.Char("AreaType","tickingarea").add_leaves(
                     *SpecialMatch.String_Tree("Tickarea_Name",
                         BaseMatch.AnyString("Function",terminator=" ").add_leaves( BaseMatch.END_NODE )
                     )
                 )
             ),
-            BaseMatch.Char("Argument","clear").set_version(1,21,40,"min").add_leaves(
+            BaseMatch.Char("AreaLoadMode","clear").set_version(1,21,40,"min").add_leaves(
                 BaseMatch.Char("Argument","function").add_leaves(
-                    BaseMatch.AnyString("Name_Filepath",terminator=" ").add_leaves( BaseMatch.END_NODE )
+                    BaseMatch.AnyString("Function",terminator=" ").add_leaves( BaseMatch.END_NODE )
                 ),
                 BaseMatch.Char("Argument","tickingarea").add_leaves(
                     *SpecialMatch.String_Tree("Tickingarea_Name",
-                        BaseMatch.AnyString("Name_Filepath",terminator=" ").add_leaves( BaseMatch.END_NODE ),
+                        BaseMatch.AnyString("Function",terminator=" ").add_leaves( BaseMatch.END_NODE ),
                         BaseMatch.END_NODE
                     )
                 )
             ),
         ),
-        BaseMatch.Char("Argument","delay").set_version(1,21,50,"min").add_leaves(
+        BaseMatch.Char("Mode","delay").set_version(1,21,50,"min").add_leaves(
             BaseMatch.Char("Argument","add").add_leaves(
-                BaseMatch.AnyString("Name_Filepath",terminator=" ").add_leaves( 
+                BaseMatch.AnyString("Function",terminator=" ").add_leaves( 
                     BaseMatch.Int("Time", min_value=0).add_leaves(
                         BaseMatch.Enum("Modify_Type", "replace", "append").add_leaves(BaseMatch.END_NODE),
                         BaseMatch.END_NODE
                     ),
-                    BaseMatch.Int("Time","d","D","s","S","t","T", min_value=0).add_leaves(
+                    BaseMatch.Int("Time_Day","d","D", min_value=0).add_leaves(
+                        BaseMatch.Enum("Modify_Type", "replace", "append").add_leaves(BaseMatch.END_NODE),
+                        BaseMatch.END_NODE
+                    ),
+                    BaseMatch.Int("Time_Sceond","s","S", min_value=0).add_leaves(
+                        BaseMatch.Enum("Modify_Type", "replace", "append").add_leaves(BaseMatch.END_NODE),
+                        BaseMatch.END_NODE
+                    ),
+                    BaseMatch.Int("Time_Tick","t","T", min_value=0).add_leaves(
                         BaseMatch.Enum("Modify_Type", "replace", "append").add_leaves(BaseMatch.END_NODE),
                         BaseMatch.END_NODE
                     )
                 )
             ),
             BaseMatch.Char("Argument","clear").add_leaves(
-                BaseMatch.AnyString("Name_Filepath",terminator=" ").add_leaves( BaseMatch.END_NODE )
+                BaseMatch.AnyString("Function",terminator=" ").add_leaves( BaseMatch.END_NODE )
             )
         )
     ),
@@ -1024,7 +1035,7 @@ Command_Tree = SpecialMatch.Command_Root().add_leaves( BaseMatch.KeyWord("Comman
             BaseMatch.Enum("Argument","set","add","remove").add_leaves(
                 *SpecialMatch.Scoreboard_Entity_Name_Tree(
                     *SpecialMatch.String_Tree("Scoreboard_Name",
-                        BaseMatch.Int("Count").add_leaves( BaseMatch.END_NODE )
+                        BaseMatch.Int("Count", min_value=-2147483648, max_value=2147483647).add_leaves( BaseMatch.END_NODE )
                     )
                 )
             ),
@@ -1046,8 +1057,8 @@ Command_Tree = SpecialMatch.Command_Root().add_leaves( BaseMatch.KeyWord("Comman
             BaseMatch.Char("Argument","random").add_leaves(
                 *SpecialMatch.Scoreboard_Entity_Name_Tree(
                     *SpecialMatch.String_Tree("Scoreboard_Name",
-                        BaseMatch.Int("min").add_leaves(
-                            BaseMatch.Int("max").add_leaves( BaseMatch.END_NODE )
+                        BaseMatch.Int("min", min_value=-2147483648, max_value=2147483647).add_leaves(
+                            BaseMatch.Int("max", min_value=-2147483648, max_value=2147483647).add_leaves( BaseMatch.END_NODE )
                         )
                     )
                 )
@@ -1061,13 +1072,13 @@ Command_Tree = SpecialMatch.Command_Root().add_leaves( BaseMatch.KeyWord("Comman
             BaseMatch.Char("Argument","test").add_leaves(
                 *SpecialMatch.Scoreboard_Entity_Name_Tree(
                     *SpecialMatch.String_Tree("Scoreboard_Name",
-                        BaseMatch.Int("min").add_leaves(
-                            BaseMatch.Int("max").add_leaves( BaseMatch.END_NODE ),
+                        BaseMatch.Int("min", min_value=-2147483648, max_value=2147483647).add_leaves(
+                            BaseMatch.Int("max", min_value=-2147483648, max_value=2147483647).add_leaves( BaseMatch.END_NODE ),
                             BaseMatch.KeyWord("max","*").add_leaves( BaseMatch.END_NODE ),
                             BaseMatch.END_NODE
                         ),
                         BaseMatch.KeyWord("min","*").add_leaves(
-                            BaseMatch.Int("max").add_leaves( BaseMatch.END_NODE ),
+                            BaseMatch.Int("max", min_value=-2147483648, max_value=2147483647).add_leaves( BaseMatch.END_NODE ),
                             BaseMatch.KeyWord("max","*").add_leaves( BaseMatch.END_NODE ),
                             BaseMatch.END_NODE
                         )
@@ -1321,7 +1332,7 @@ Command_Tree = SpecialMatch.Command_Root().add_leaves( BaseMatch.KeyWord("Comman
         BaseMatch.Char("Time_Model","add").add_leaves(
             BaseMatch.Int("Amount").add_leaves( BaseMatch.END_NODE )
         ),
-        BaseMatch.Char("Time_Model","pause", "resume").set_version(1,26,60,"min").add_leaves( BaseMatch.END_NODE ),
+        BaseMatch.Enum("Time_Model","pause", "resume").set_version(1,26,60,"min").add_leaves( BaseMatch.END_NODE ),
         BaseMatch.Char("Time_Model","query").add_leaves(
             BaseMatch.Enum("Time_Type","day","daytime","gametime").add_leaves( BaseMatch.END_NODE ),
             BaseMatch.Enum("Time_Type","time").set_version(1,26,60,"min").add_leaves( BaseMatch.END_NODE )
@@ -1339,7 +1350,7 @@ Command_Tree = SpecialMatch.Command_Root().add_leaves( BaseMatch.KeyWord("Comman
                 BaseMatch.Char("SubTime_Model","add").add_leaves(
                     BaseMatch.Int("Amount").add_leaves( BaseMatch.END_NODE )
                 ),
-                BaseMatch.Char("SubTime_Model","pause", "resume").set_version(1,26,60,"min").add_leaves( BaseMatch.END_NODE ),
+                BaseMatch.Enum("SubTime_Model","pause", "resume").set_version(1,26,60,"min").add_leaves( BaseMatch.END_NODE ),
                 BaseMatch.Char("Time_Model","query").add_leaves(
                     BaseMatch.Enum("Time_Type","time").add_leaves( BaseMatch.END_NODE )
                 ),
@@ -1487,9 +1498,9 @@ Command_Execute[4].add_leaves(   # facing
     *SpecialMatch.Pos_Tree(
         *Command_Execute
     ),
-    BaseMatch.Char("Argument","entity").add_leaves(
+    BaseMatch.Char("FacingArgument","entity").add_leaves(
         *SpecialMatch.BE_Selector_Tree(
-            BaseMatch.Enum("Anchor","eyes","feet").add_leaves(
+            BaseMatch.Enum("FacingAnchor","eyes","feet").add_leaves(
                 *Command_Execute
             )
         )
@@ -1504,7 +1515,7 @@ Command_Execute[6].add_leaves(   # positioned
     *SpecialMatch.Pos_Tree(
         *Command_Execute
     ),
-    BaseMatch.Char("Argument","as").add_leaves(
+    BaseMatch.Char("PositionedEntity","as").add_leaves(
         *SpecialMatch.BE_Selector_Tree(
             *Command_Execute
         )
@@ -1514,14 +1525,14 @@ Command_Execute[7].add_leaves(   # rotated
     *SpecialMatch.Rotation_Tree(
         *Command_Execute
     ),
-    BaseMatch.Char("Argument","as").add_leaves(
+    BaseMatch.Char("RotatedEntity","as").add_leaves(
         *SpecialMatch.BE_Selector_Tree(
             *Command_Execute
         )
     )
 )
 Command_Execute[8].add_leaves(   # if unless
-    BaseMatch.Char("Type","block").add_leaves(
+    BaseMatch.Char("Test_Type","block").add_leaves(
         *SpecialMatch.Pos_Tree(
             BaseMatch.AnyString("Block_ID(Condition)").set_version(1,19,70,"min").add_leaves(
                 SpecialMatch.BE_BlockState_Tree(BaseMatch.END_NODE, *Command_Execute),
@@ -1536,15 +1547,15 @@ Command_Execute[8].add_leaves(   # if unless
             )
         )
     ),
-    BaseMatch.Char("Type","blocks").add_leaves(
+    BaseMatch.Char("Test_Type","blocks").add_leaves(
         *SpecialMatch.Pos_Tree( *SpecialMatch.Pos_Tree( *SpecialMatch.Pos_Tree(
             BaseMatch.Enum("Scan_Mode","all","masked").add_leaves(BaseMatch.END_NODE, *Command_Execute)
         )))
     ),
-    BaseMatch.Char("Type","entity").add_leaves(
+    BaseMatch.Char("Test_Type","entity").add_leaves(
         *SpecialMatch.BE_Selector_Tree(BaseMatch.END_NODE, *Command_Execute)
     ),
-    BaseMatch.Char("Type","score").add_leaves(
+    BaseMatch.Char("Test_Type","score").add_leaves(
         *SpecialMatch.BE_Selector_Tree(
             *SpecialMatch.String_Tree("Scoreboard_Name",
                 BaseMatch.KeyWord("Operation","<=",">=","=","<",">").add_leaves(

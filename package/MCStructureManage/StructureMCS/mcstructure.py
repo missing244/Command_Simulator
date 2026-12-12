@@ -77,11 +77,12 @@ class Mcstructure :
 
         StructureObject = cls()
         StructureObject.size = NBT["size"].get_value()
-        StructureObject.origin = NBT["structure_world_origin"].get_value()
+        if "structure_world_origin" in NBT :
+            StructureObject.origin = NBT["structure_world_origin"].get_value()
         StructureObject.block_index = NBT['structure']['block_indices'][0].get_value()
         StructureObject.contain_index = NBT['structure']['block_indices'][1].get_value()
         StructureObject.block_palette.extend(NBT['structure']['palette']['default']['block_palette'])
-        StructureObject.entity_nbt.extend(NBT['structure']['entities'])
+        StructureObject.entity_nbt.extend(NBT['structure'].get('entities', []))
         for index_str, block_nbt in NBT['structure']['palette']['default']['block_position_data'].items() :
             StructureObject.block_nbt[int(index_str)] = block_nbt
 
@@ -121,20 +122,21 @@ class Mcstructure_V2(Mcstructure) :
     @classmethod
     def from_buffer(cls, buffer:Union[str, FileIO, BytesIO, nbt.TAG_Compound]) :
         if isinstance(buffer, nbt.TAG_Compound) : NBT = buffer
-        else : NBT = nbt.read_from_nbt_file(buffer, byteorder="little")
+        else : NBT = nbt.read_from_nbt_file(buffer, byteorder="little").get_tag()
 
         StructureObject = cls()
         StructureObject.size = NBT["size"].get_value()
-        StructureObject.origin = NBT["structure_world_origin"].get_value()
+        if "structure_world_origin" in NBT :
+            StructureObject.origin = NBT["structure_world_origin"].get_value()
         if NBT.get("compression", 0) == 0 : unzip_data = NBT["structure"].get_value().tobytes()
         else : unzip_data = zlib.decompress(memoryview(NBT["structure"].get_value()))
-        SubNBT = nbt.read_from_nbt_file(unzip_data, byteorder="little")
+        SubNBT = nbt.read_from_nbt_file(unzip_data, byteorder="little").get_tag()
         StructureObject.block_index = SubNBT['block_indices'][0].get_value()
         if len(SubNBT['block_indices']) > 1 : StructureObject.contain_index = SubNBT['block_indices'][1].get_value()
         else : StructureObject.contain_index = array.array("b", b"\x00") * (
             StructureObject.size[0] * StructureObject.size[1] * StructureObject.size[2])
         StructureObject.block_palette.extend(SubNBT['palette']['default']['block_palette'])
-        StructureObject.entity_nbt.extend(SubNBT['entities'])
+        StructureObject.entity_nbt.extend(SubNBT.get('entities', []))
         for index_str, block_nbt in SubNBT['palette']['default']['block_position_data'].items() :
             StructureObject.block_nbt[int(index_str)] = block_nbt
 

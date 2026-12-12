@@ -170,9 +170,10 @@ class RootNBT:
         if isinstance(target, (str, Path)):
             target = open(target, 'w')
         is_text_io(target) and is_writ_io(target) and is_seek_io(target)
-        data = render_snbt(self.__tag, self.__root_name, target, format, size)
+        render_snbt(self.__tag, self.__root_name, target, format, size)
         if res:
-            return data.read()
+            target.seek(0)
+            return target.read()
 
     # === dat ===
     @classmethod
@@ -203,17 +204,14 @@ class RootNBT:
         target   : Union[str, Path, IOBase] = None,
         zip_mode : Literal['none', 'gzip', 'zlib'] = 'none',
         byteorder: Literal['little', 'big'] = 'little') -> bytes:
-        res = bool(target)
-        if target is None:
-            target = BytesIO()
-        if isinstance(target, (str, Path)):
-            target = open(target, 'wb')
+        res = target is None  # 只有没给目标时才返回 bytes，否则写入 target
+        if target is None: target = BytesIO()
+        if isinstance(target, (str, Path)): target = open(target, 'wb')
         is_byte_io(target) and is_writ_io(target) and is_seek_io(target)
         data = render_nbt(self.__tag, self.__root_name, byteorder == 'big')
         data = b'\x0A\x00\x00\00' + ce.pack_data(len(data), TAG.INT, byteorder == 'big') + data
         data = compress_file(data, zip_mode)
-        if res:
-            return data
+        if res: return data
         else:
             target.write(data)
             return data
@@ -242,6 +240,15 @@ class RootNBT:
 
     def keys(self):
         return self.__tag.keys()
+    
+    def __contains__(self, key):
+        return key in self.__tag
+
+    def __iter__(self):
+        return iter(self.__tag)
+
+    def __len__(self):
+        return len(self.__tag)
 
     def __getitem__(self, key: Union[str, int]):
         return self.__tag[key]

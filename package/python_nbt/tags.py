@@ -158,7 +158,9 @@ class TAG_Array(TAG_Base_Array):
     def set_value(self, value: Union[list, array, 'TAG_List', 'TAG_Compound', 'TAG_ByteArray', 'TAG_IntArray', 'TAG_LongArray']) -> None:
         if isinstance(value, list):
             try:
-                self.__value = array(self.unit[2]).fromlist(value)
+                array_value = array(self.unit[2])
+                array_value.fromlist(value)
+                self.__value = array_value
             except Exception as e:
                 raise ValueError("尝试从(%s)自动转换数值失败 %s" % (value, e.args[0]))
         elif isinstance(value, (TAG_List, TAG_ByteArray, TAG_IntArray, TAG_LongArray)):
@@ -169,7 +171,8 @@ class TAG_Array(TAG_Base_Array):
             self.__value = value
         elif isinstance(value, array):
             try:
-                self.__value = array(self.unit[2]).fromlist(value.tolist())
+                self.__value = array(self.unit[2])
+                self.__value.fromlist(value.tolist())
             except Exception as e:
                 raise ValueError("尝试从(%s)自动转换数值失败 %s" % (value, e.args[0]))
         else:

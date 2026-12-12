@@ -26,7 +26,7 @@ InitEntityNBT()
 
 
 def GenerateEntity(id:str, pos:Tuple[int, int, int], name:str=None) -> Union[nbt.TAG_Compound, None] :
-    id = id if id.startswith("minecraft:") else f"minecraft:{id}"
+    id = id if ":" in id else f"minecraft:{id}"
     if id not in EntityNBT : return None
   
     NBTdata = EntityNBT[id].copy()

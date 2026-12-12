@@ -14,6 +14,8 @@
     ---------------------------------
     * 可用常量 AIR_BLOCKS: 空气方块定义
     * 可用函数 ResolveBlockColor: 解析方块颜色
+    ---------------------------------
+    * 可用常量 EnchantID: 基岩版附魔ID(按数字ID顺序排列)
 """
 
 
@@ -22,7 +24,7 @@ from .. import python_nbt as nbt
 from .block import TransforBlock, TransforDatavalue, RunawayTransforBlock, UpgradeBlock
 from .block import BlockTransforRunaway, JE_Transfor_BE_Block, RunawayDataValueTransforBlock
 from .block_entity import GetNbtUID, GetNbtID, GenerateBlockEntityNBT
-from .item import UpgradeItem
+from .item import EnchantID, UpgradeItem
 from .entity import GenerateEntity
 from .translate import ItemTranslateData, BlockTranslateData, EntityTranslateData
 from .block_color import AIR_BLOCKS, ResolveBlockColor

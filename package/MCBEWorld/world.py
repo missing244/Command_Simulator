@@ -1,6 +1,7 @@
 from typing import Literal,Union,List,Dict,Tuple,Iterable
 import os,io,gzip,base64,json,sys,array,time
 from . import nbt, BaseType
+from .BaseType import BlockPermutationType
 from . import C_API, LevelDB as MinecraftLevelDB
 
 LevelDatFileDefaultData = b'H4sIAF2d12gC/31Wz29bRRCejZNiOz+bphQJKUK+IKGoKC2qqkg9EJdUFU4TJaEtIGSt31vbq+x7+9jd58RUFRcOPXDhAAfEH8KVezkj9YzohSMSByTCN++9xGnVYsmWZ3Z2duab+Wa3QUTPG0RNovo8bWqbqJ2Rck7HikgsU1ulQbltmfkDu+P0QKckVqlt0752iYp3jQx965KOjQ5VDHWAPdWadFv3+zrKTRgLnFBfpC1YPrDOxB05Vs7/RY9aPT6tq+PWxvpaq2fgomuKxdbG548qRSoT1dpoJTpVkZP9sNFTscNCa60V2TwN2Pt47bXGsXZhYnntfywHTnp/3ukXay2VRjbW6aALQLy2aWvjxlrLB5dHIXeqa7MAJYJNc2PWWkec3MS0Vf27mlkfuuvd9Zutx00xT1vWReoOjj8YZ4pqdTr9zzjVGnRHpcrJYN0U47ZEd9MRILVufL/09watX12/efX6NTFHnQ/vbTor40j6IFCs8/LdohRiukkdSLsMbFz76bchsdsGddRImXs4eo7+ePLd8x+/+f3nH55//23tEnV0ooOKi1qVFX/Ie1658unJ169Z+Yz3NFZpW6c6yZO2TTIZdM+ottGIq0qmNgMrTnwZ31WafMQibaN5dFY0BEMkxOWXVVWKtVm6p8JQuf1IGlXnWBdYg4IcVuf8jTMA9Wm3MrS1K2fiS5jVsArY9mQa22Rfqfjjjvjg2bN/rosl2s/kUXp//b42Rg7gm2oXSl2JUSWUsFRCgQQi2kcRsaeKqMGHTNOBTtSTS2XOtTkqAKwsin5YpoebnVfE12yQ7Gmjg1ZeNEmGIKPDxPa8QIuVUokTFDPUy7WJBcKPrXUeefkjHaIhts7UqW/G+xmy/PVp55a4wCJanuBUpz7IYiuh13Q6yg23JmpIokFGD4YhLUwvUCLH2EdimphRQkyRzUgs4Jc5lAYJLUKpLVGmXKI95+eLFiwSf5PKYHdfWmQIRJ2CMiqzLtBMg46kOazCfXqL50pP+oJOZ6i9Jy5Sz6a5byPB8FHKASOD88qiLqxcpsgmCQAppoLNQ5aDSCsvaL0qXQj0ZKX3lVcxPUtR7hyKcqCjw1/EWfPGNpbjAqJoHDFg81DBTIcxxleGqjShwAxVARs5kNjqBANVS4xb5TnA0gZVsEmqpQDm6EeLmGwQhT+uNxsWRZiFImijKvcLEI+UZFpUEUDjbGEcywSNKEAIFec7/b5yRdRvsRhJHmpb2IkRd5onNWdJHaN06NY0eDDxnNRFpVw394znKnk5UnEX7TXsBjsYYHP3nC1xX/WlMVUILAGDU2mO+k6pr07l2gr18zTigCrgDc+ZpXfh5goNpd9UKu2AGyq+m7YdYtajYk5gqbyQNtVQjrR1u5JBPrewp7zNMYjLhQUC9nngXAsGElpA+y1nq3vtQCVo0AAQL1X6wmyiXoJ6H8ga9Yk/dfE2dC+Y7RT3RemRG+JQqUyfTnfRuEwGFN8BYzBIgd+rRuQ7+E5VI3JmYcLBCZXmJ0qeLTfen6LaRTLn5vNtlYXhEtu+qH+g40p/GXw+rhCPhuCuUekgDE9OiNsMXTdwWvVxggAeKXeKNE4NyouLOVifpgwvCJjXKBtlzFsHN5Mo64XMAco/BdUWIfKwZS54JndB/FVy6ssc7eHbNtN4a6BWeyqxI2nAYq7bClVUqYh6nBkbK44KpI2rDPrw18NWbievHJq1PczTQyYsRvxATfNZS+SH9qhnXQz2gRFRYLqzLsLIxCMA9QOrLhaqmHmVKO/RpFDWC2WQA88cLeLZ5kmMe6kQnIx17osyIrAgXeDy4kl1NptWMOKOmXCcot8rs44Z7ICJX2blOS2wbNtLHneOz9tJMXSnF6l4euyz5zY/X/494VLhklgoV7qZNTrCTUH0HzLTYe3vCQAA'
@@ -65,7 +66,7 @@ class World :
         name_list.insert(0, "CURRENT")
 
         for name in os.listdir(db_path) :
-            path = os.path.join(db_path, path)
+            path = os.path.join(db_path, name)
             if not os.path.isfile(path) : continue
             read_file = open(path, "rb")
             if read_file.read(4) == Encrypt_Header : read_file.close() ; continue
@@ -147,6 +148,7 @@ class World :
         with open(runtime_cache_path, "rb") as f : 
             try : self.__runtime_cache = json.load(fp=f)
             except : self.__runtime_cache = {"encrypt_key": None}
+        self.__global_block_palette:List[BlockPermutationType] = []
 
         if "encrypt_key" not in self.__runtime_cache : self.__runtime_cache["encrypt_key"] = None
         if self.__runtime_cache["encrypt_key"] is None and encrypt_key is None : self.__runtime_cache["encrypt_key"] = None
@@ -163,12 +165,26 @@ class World :
 
         if isinstance(self.__runtime_cache["encrypt_key"], str) : 
             self.encrypt_key = base64.b64decode( self.__runtime_cache["encrypt_key"].encode('utf-8') )
+        for i, _v in self.world_db.iterate(b'~nbt_registry_') :
+            if not i.startswith(b'~nbt_registry_') : break
+            block_palette_data = io.BytesIO(_v)
+            if block_palette_data.read(4) != b"NBRG" : continue
+            version = int.from_bytes(block_palette_data.read(4), "little")
+            if version == 2 :
+                left_data_len = len(_v) - 8
+                block_palette_data.read(4)
+                while block_palette_data.tell() < left_data_len :
+                    self.__global_block_palette.append(nbt.read_from_nbt_file(block_palette_data).get_tag())
 
 
     @property
     def world_name(self):
         if "LevelName" in self.world_nbt : return self.world_nbt["LevelName"].value
         else : return "我的世界"
+
+    @property
+    def global_block_palette(self) :
+        return self.__global_block_palette.copy()
 
     @world_name.setter
     def world_name(self, value:str):
@@ -364,7 +380,7 @@ class World :
 
     def get_chunk(self, dimension:int, chunk_pos_x:int, chunk_pos_z:int) -> Union[BaseType.ChunkType, None] : 
         if not self.chunk_exists(dimension, chunk_pos_x, chunk_pos_z) : return None
-        return BaseType.ChunkType.from_leveldb(self.world_db, dimension, chunk_pos_x, chunk_pos_z)
+        return BaseType.ChunkType.from_leveldb(self, dimension, chunk_pos_x, chunk_pos_z)
 
 
 

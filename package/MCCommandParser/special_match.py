@@ -179,7 +179,7 @@ class BE_BlockState_String(BE_Quotation_String) :
 
 
 
-def String_Tree(token_type:str="Scoreboard_Name",*end_node:BaseMatch.Match_Base):
+def String_Tree(token_type:str="Scoreboard_Name", *end_node:BaseMatch.Match_Base):
     """
     自动生成一个计分板名字匹配树\n
     *end_node : 添加下一级匹配类\n
@@ -199,7 +199,7 @@ def Scoreboard_Entity_Name_Tree(*end_node:BaseMatch.Match_Base):
     返回匹配列表，请将该列表传入add_leaves时添加解包操作
     """
     return [
-        BaseMatch.KeyWord("Objective_Name","*").add_leaves(*end_node),
+        BaseMatch.KeyWord("Objective_Name", "*").add_leaves(*end_node),
         *BE_Selector_Tree(*end_node)
     ]
 

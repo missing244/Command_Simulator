@@ -54,7 +54,7 @@ class ItemType :
         ItemLockMode = [None, "lock_in_slot", "lock_in_inventory"]
 
         if name == "Identifier" and isinstance(value, str) : super().__setattr__(name, 
-            f"minecraft:{value}" if not ":" not in value else value)
+            f"minecraft:{value}" if ":" not in value else value)
         elif name == "Count" and isinstance(value, int) : super().__setattr__(name, ctypes.c_int8(value).value)
         elif name == "DataValue" and isinstance(value, int) : super().__setattr__(name, ctypes.c_int16(value).value)
         elif name == "Damage" and isinstance(value, int) : super().__setattr__(name, ctypes.c_int16(value).value)
@@ -163,11 +163,11 @@ class ItemType :
         return NBTObject
 
     def copy(self) -> "ItemType" :
-        ItemObject = self.__class__()
+        ItemObject = self.__class__(self.Identifier)
         for key, value in self.__dict__.items() :
             if key.startswith("_") : continue
             if key == "Items" : continue
-            ItemObject[key] = value.copy() if hasattr(value, "copy") else value
+            object.__setattr__(ItemObject, key, value.copy() if hasattr(value, "copy") else value)
         for key, value in self.Items.items() : ItemObject.Items[key] = value.copy()
         for key, value in self.ExtraNBT.items() : ItemObject.ExtraNBT[key] = value.copy()
         return ItemObject

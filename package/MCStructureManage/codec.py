@@ -359,7 +359,7 @@ class Codecs :
             NBT = Data
 
             if NBT.get("format_version", 1) != 1 : return False
-            if "size" in NBT and "structure_world_origin" in NBT and 'structure' in NBT : return True
+            if "size" in NBT and 'structure' in NBT : return True
             else : return False
 
         def decode(self, Reader:Union[str, bytes, io.BufferedIOBase, nbt.TAG_Compound]):
@@ -380,7 +380,7 @@ class Codecs :
             NBT = Data
 
             if NBT.get("format_version", 1) != 2 : return False
-            if "size" in NBT and "structure_world_origin" in NBT and 'structure' in NBT : return True
+            if "size" in NBT and 'structure' in NBT : return True
             else : return False
 
         def decode(self, Reader:Union[str, bytes, io.BufferedIOBase, nbt.TAG_Compound]):
@@ -1458,7 +1458,11 @@ class Codecs :
                     Ra_ID, Ra_State = MCBELab.RunawayDataValueTransforBlock(Struct1.block_palette[blockindex], datavar)
                     StructureObject.set_block(posx, posy, posz, Block(Ra_ID, Ra_State))
                 Pointer += 6
-                if datatype == 3 : continue
+                # 只有 datatype 1（命令方块）和 4（容器）在 6 个基础字段后
+                # 额外写了一段 NBT；0/3 没有 payload。这里必须按实际格式跳过，
+                # 否则会多吃一个元素，后续方块的 Pointer 全部错位。
+                if datatype not in (1, 4) : continue
+                if Pointer >= blocklen : break
 
                 blocknbt = blockdata[Pointer]
                 Pointer += 1
@@ -1483,7 +1487,7 @@ class Codecs :
                     for item in blocknbt :
                         if "ns" not in item or "slot" not in item : continue
                         if None in set(item.values()) : continue
-                        itemID = item["ns"] if item["ns"].startswith("minecraft:") else "minecraft:" + item["ns"]
+                        itemID = item["ns"] if ":" in item["ns"] else "minecraft:" + item["ns"]
                         Contanier["Items"].append(nbt.TAG_Compound({
                             "Name": nbt.TAG_String(itemID),
                             "Count": nbt.TAG_Byte(item.get("num", 1)),
@@ -1600,7 +1604,7 @@ class Codecs :
                         for item in block[-1] :
                             if "ns" not in item or "slot" not in item : continue
                             if None in set(item.values()) : continue
-                            itemID = item["ns"] if item["ns"].startswith("minecraft:") else "minecraft:" + item["ns"]
+                            itemID = item["ns"] if ":" in item["ns"] else "minecraft:" + item["ns"]
                             Contanier["Items"].append(nbt.TAG_Compound({
                                 "Name": nbt.TAG_String(itemID),
                                 "Count": nbt.TAG_Byte(item.get("num", 1)),
@@ -1724,7 +1728,7 @@ class Codecs :
                         if Contanier is None : continue
                         for item in block[-1] :
                             if None in set(item.values()) : continue
-                            itemID = item["ns"] if item["ns"].startswith("minecraft:") else "minecraft:" + item["ns"]
+                            itemID = item["ns"] if ":" in item["ns"] else "minecraft:" + item["ns"]
                             Contanier["Items"].append(nbt.TAG_Compound({
                                 "Name": nbt.TAG_String(itemID),
                                 "Count": nbt.TAG_Byte(item.get("num", 1)),
@@ -2026,7 +2030,7 @@ class Codecs :
                     for item in data.get("d", []) :
                         if item.__class__ is not dict : continue
                         if "name" not in item or "slot" not in item : continue
-                        itemID = item["name"] if item["name"].startswith("minecraft:") else "minecraft:%s"%item["name"]
+                        itemID = item["name"] if ":" in item["name"] else "minecraft:%s"%item["name"]
                         ContanierNBT["Items"].append(nbt.TAG_Compound({
                             "Name": nbt.TAG_String(itemID),
                             "Count": nbt.TAG_Byte(item.get("count", 1)),
@@ -2152,7 +2156,7 @@ class Codecs :
                 if ContanierNBT is None : return None
                 for item in data :
                     if item.__class__ is not list or len(item) < 4 : continue
-                    itemID = item[0] if item[0].startswith("minecraft:") else "minecraft:%s"%item[0]
+                    itemID = item[0] if ":" in item[0] else "minecraft:%s"%item[0]
                     ContanierNBT["Items"].append(nbt.TAG_Compound({
                         "Name": nbt.TAG_String(itemID),
                         "Count": nbt.TAG_Byte(item[2]),
@@ -2552,6 +2556,7 @@ class Codecs :
                 proccess_counter += 1
 
                 for command in self.generate_command(NewCommon, self.IgnoreAir, (ox, 0, oz)) : 
+                    __commands__.append(command)
                     if len(__commands__) >= 5000 : 
                         with _file.open(subfile_name%proccess_counter, "w") as f :
                             f.write("".join( __commands__ ).encode("utf-8"))
@@ -2559,7 +2564,6 @@ class Codecs :
 
                         __commands__.clear()
                         proccess_counter += 1
-                    else : __commands__.append(command)
 
                 if not __commands__ : continue
                 with _file.open(subfile_name%proccess_counter, "w") as f : 
@@ -2571,6 +2575,7 @@ class Codecs :
                 f = _file.open("Loader/%s.mcfunction" % key, "w")
                 f.write("\n".join( val ).encode("utf-8"))
                 f.close()
+            _file.close()
 
     class TextCommand(FunctionCommand) :
         
@@ -2660,7 +2665,7 @@ def getStructureDataAndType(IO_Byte_Path: Union[str, bytes, io.IOBase]) :
         for args in [("gzip", "big"), ("none", "little"), ("none", "big")] :
             _file.seek(0)
             try : data = nbt.read_from_nbt_file(_file, zip_mode=args[0], byteorder=args[1]).get_tag()
-            except : pass
+            except : pass # print(args) ; traceback.print_exc()
             else : data_type = "nbt" ; break
         if data_type != "nbt" : raise Exception()
     except : 

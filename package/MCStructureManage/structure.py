@@ -108,6 +108,9 @@ class CommonStructure :
         return self.block_palette[self.block_index[index]]
 
     def set_block(self, pos_x:int, pos_y:int, pos_z:int, block:Union[int, Block]) :
+        if not(0 <= pos_x < self.size[0]) : raise ValueError("pos_x 传入了超出范围的数")
+        if not(0 <= pos_y < self.size[1]) : raise ValueError("pos_y 传入了超出范围的数")
+        if not(0 <= pos_z < self.size[2]) : raise ValueError("pos_z 传入了超出范围的数")
         index = (pos_x * self.size[1] + pos_y) * self.size[2] + pos_z
         if block.__class__ is int : 
             self.block_index[index] = block 

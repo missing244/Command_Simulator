@@ -121,7 +121,7 @@ class EntityType :
             identifier = node.string( self.Identifier ),
             UniqueID = node.long( random.randint(-2**32, -1) ),
             Pos = node.list( node.float(self.Pos[0]), node.float(self.Pos[1]), node.float(self.Pos[2]) ),
-            Rotation = node.list( node.float(self.Pos[0]), node.float(self.Pos[1]) ),
+            Rotation = node.list( node.float(self.Rotation[0]), node.float(self.Rotation[1]) ),
             CustomName = node.string( self.CustomName ),
             CustomNameVisible = node.byte( self.CustomNameVisible ),
             Invulnerable = node.byte( self.Invulnerable )
@@ -141,7 +141,7 @@ class EntityType :
         return NBTObject
 
     def copy(self) -> "EntityType" :
-        EntityObject = self.__class__()
+        EntityObject = self.__class__(self.Identifier)
         for key, value in self.__dict__.items() :
             if key.startswith("_") : continue
             if key == "ChestItems" : continue

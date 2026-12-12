@@ -213,7 +213,7 @@ class JS_execute :
             c1 = cls.toNumber(re_3.group().replace("c=toNumbers(","").replace("\"",""))
             return "__test=" + cls.cbc_decode(c1, a1, b1)
         else :
-            re_1 = re.search(r"document.cookie=[\"\w_=]+",http_str)
+            re_1 = re.search(r"document.cookie=[\"\w_=]+", http_str)
             return re_1.group().split("\"")[1]
     
     @classmethod
@@ -225,11 +225,11 @@ class JS_execute :
 
 
 def url_request(urls:Union[str, List[str]], post_data:dict=None, 
-    request_headers:dict=None, timeout_s:float=5) -> Union[None, bytes] : 
+    request_headers:dict={}, timeout_s:float=5) -> Union[None, bytes] : 
     """不产生异常, 这个函数一定要运行于多线程"""
     if post_data is not None : post_data = parse.urlencode(post_data).encode('utf-8')
     if isinstance(urls, str) : urls = [urls]
-    
+
     for url, times in itertools.product(urls, range(2)) :
         req1 = request.Request(url, headers=request_headers, data=post_data)
         try : response = request.urlopen(req1, timeout=timeout_s)

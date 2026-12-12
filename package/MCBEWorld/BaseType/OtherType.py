@@ -51,7 +51,7 @@ class OnlinePlayer :
         for key in leveldb.keys() :
             if key[0:7] != b"player_" : continue
             value = leveldb.get(key)
-            Object[key.decode("utf-8")] = nbt.read_from_nbt_file(value, byteorder="little").get_tag()
+            Object.players[key.decode("utf-8")] = nbt.read_from_nbt_file(value, byteorder="little").get_tag()
         return Object
 
     def to_leveldb(self, leveldb:LevelDB) :
@@ -111,7 +111,7 @@ class Map :
         return Object
 
     def to_leveldb(self, leveldb:LevelDB) :
-        for key, value in self.maps :
+        for key, value in self.maps.items() :
             buffer = io.BytesIO(b"")
             nbt.write_to_nbt_file(buffer, value, byteorder="little")
             leveldb.put(key.encode("utf-8"), buffer.getvalue())
@@ -203,7 +203,7 @@ class TickingArea :
         return Object
 
     def to_leveldb(self, leveldb:LevelDB) :
-        for name, value in self.tickingareas :
+        for name, value in self.tickingareas.items() :
             buffer = io.BytesIO(b"")
             nbt.write_to_nbt_file(buffer, value, byteorder="little")
             key = ("tickingarea_%s" % name).encode("utf-8")

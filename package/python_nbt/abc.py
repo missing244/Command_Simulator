@@ -309,7 +309,7 @@ class TAG_Base_Number(TAG_Base):
         return self.__class__(~self.get_value())
     
     def __float__(self):
-        return tags.TAG_Double(self.get_value())
+        return float(self.get_value())
     
     def __round__(self, n=None):
         return self.__class__(round(self.get_value(), n) if n else round(self.get_value()))

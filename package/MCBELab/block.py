@@ -173,7 +173,7 @@ def RunawayDataValueTransforBlock(id:str, dataValue:int) :
 def UpgradeBlock(id:str, states:Dict[str, Union[bool, int, str]]) -> Tuple[str, Dict[str, Union[bool, int, str]]] :
     if id in OldBlockData["block_id"] : id = OldBlockData["block_id"][id]
     states = states.copy()
-    
+
     SameKey = []
     for new_id, old_data in OldBlockData["block"].items() :
         if SameKey : SameKey.clear()

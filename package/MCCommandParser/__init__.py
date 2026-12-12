@@ -1,7 +1,7 @@
 
 from . import base_match as BaseMatch
 from . import special_match as SpecialMatch
-from . import json_paser as JsonPaser
+from . import json_parser as JsonPaser
 from . import command_tree as CommandTree
 from . import parser_system as ParserSystem
 

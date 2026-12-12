@@ -95,7 +95,7 @@ class PathSandBox :
         Tuple[Literal["internal", "outside"], Literal["file", "dir"], str], None, None] :
         list1, list2 = [], []
         if path_type == "internal" or path_type == "all" : list1.append("internal") ; list2.append(self.internal_path)
-        elif path_type == "outside" or path_type == "all" : list1.append("outside") ; list2.append(self.outside_path)
+        if path_type == "outside" or path_type == "all" : list1.append("outside") ; list2.append(self.outside_path)
         for path_type, path in zip( list1, list2 ) :
             local_path_0 = os.path.join(path, local_path)
             if not os.path.exists( local_path_0 ) : continue

@@ -25,6 +25,24 @@ def GenerateSuperflatSubChunk() :
     SubChunk.BlockPalette.extend( DefaultChunkPalette )
     return SubChunk
 
+def ReadVarint(buf:io.BytesIO, count:int=1) :
+    values:List[int] = []
+    for _ in range(count):
+        value = 0
+        shift = 0
+        while True:
+            raw = buf.read(1)
+            if not raw: raise EOFError("varint 读到文件末尾")
+            byte = raw[0]
+            value |= (byte & 0x7F) << shift
+            if not (byte & 0x80):
+                values.append(value)
+                break
+            shift += 7
+            if shift > 63: raise ValueError("varint 超过 64 位")
+    return values[0] if count == 1 else values
+
+
 
 class SubChunkType :
     """
@@ -38,7 +56,7 @@ class SubChunkType :
     * 可用类方法**from_bytes** : 通过bytes生成对象
     * 可用方法**to_bytes** : 通过对象生成bytes
     """
-    
+
     bit_size = [1, 2, 3, 4, 5, 6, 8, 16]
     block_size = [2, 4, 8, 16, 32, 64, 256, 65536]
 
@@ -99,7 +117,7 @@ class SubChunkType :
             ChunkObject.BlockPalette.clear()
             for j in range(block_count) : ChunkObject.BlockPalette.append( 
                 BlockPermutationType.from_nbt( nbt.read_from_nbt_file(bytes_io, byteorder="little").get_tag() ) )
-        elif chunk_version >= 8 :
+        elif chunk_version in {8, 9} :
             if chunk_version > 8 : sub_layers = bytes_io.read(2)[0]
             else : sub_layers = bytes_io.read(1)[0]
             LayersName = [("BlockIndex", "BlockPalette"), ("ContainBlockIndex", "ContainBlockPalette")]
@@ -117,6 +135,32 @@ class SubChunkType :
                 BlockList.clear()
                 for j in range(block_count) : BlockList.append( 
                     BlockPermutationType.from_nbt( nbt.read_from_nbt_file(bytes_io, byteorder="little").get_tag() ) )
+        elif chunk_version == 10 : 
+            sub_layers = bytes_io.read(2)[0]
+            LayersName = [("BlockIndex", "BlockPalette"), ("ContainBlockIndex", "ContainBlockPalette")]
+            for i in range(sub_layers) :
+                # 1) 调色板头：固定 1 字节，不是 varint
+                palette_header = bytes_io.read(1)[0]
+                palette_bits = palette_header >> 1
+                # 2) 调色板项数 + 条目：varint
+                BlockList = getattr(ChunkObject, LayersName[i][1])
+                BlockList.clear()
+                palette_count = ReadVarint(bytes_io)
+                if palette_count == 1 : BlockList.append(ReadVarint(bytes_io, palette_count))
+                else : BlockList.extend(ReadVarint(bytes_io, palette_count))
+                # 3) 可选 0x80 标记
+                next_byte = bytes_io.read(1)[0]
+                if next_byte == 0x80: storage_header = bytes_io.read(1)[0]
+                else: storage_header = next_byte
+                # 4) 数据
+                block_use_bit = storage_header >> 1
+                if block_use_bit < 1 : continue
+                per_word = 32 // block_use_bit
+                words = math.ceil(4096 / per_word)
+                raw = bytes_io.read(words * 4)
+                if len(raw) != words*4 : raise RuntimeError("区块数据不完整")
+                chunk_parser(raw, getattr(ChunkObject, LayersName[i][0]), block_use_bit)
+
         else : raise RuntimeError("未知的子区块版本：%s" % chunk_version)
 
         return ChunkObject
@@ -180,15 +224,17 @@ class ChunkType :
         from . import EntityType, ItemEntityType, MobType, BlockNbtType
         self.Version:int = 41
         self.SubChunks:Dict[int, SubChunkType] = {}
-        self.Entities:List[Union[EntityType, ItemEntityType, MobType]] =  {}
+        self.Entities:List[Union[EntityType, ItemEntityType, MobType]] =  []
         self.BlockEntities:List[BlockNbtType] = []
         self.PendingTicks:List[nbt.TAG_Compound] = []
         self.RandomTicks:List[nbt.TAG_Compound] = []
 
 
     @classmethod
-    def from_leveldb(cls, minecraft_leveldb, dimension:int, chunk_pos_x:int, chunk_pos_z:int) :
+    def from_leveldb(cls, minecraft_world, dimension:int, chunk_pos_x:int, chunk_pos_z:int) :
         from . import NBTtoEntity, BlockNbtType
+        minecraft_leveldb = minecraft_world.world_db
+        global_palette = minecraft_world.global_block_palette
 
         ChunkObject = cls()
         LevelDBKey = GenerateChunkLevelDBKey(dimension, chunk_pos_x, chunk_pos_z)
@@ -203,7 +249,13 @@ class ChunkType :
             try : SubChunk = SubChunkType.from_bytes( minecraft_leveldb.get(chunk_key) )
             except KeyError : continue 
             except : traceback.print_exc() ; continue 
-            else : ChunkObject.SubChunks[layer_id] = SubChunk
+            ChunkObject.SubChunks[layer_id] = SubChunk
+            for i,j in enumerate(SubChunk.BlockPalette) :
+                if SubChunk.BlockPalette[i].__class__ is not int : continue
+                SubChunk.BlockPalette[i] = global_palette[j]
+            for i,j in enumerate(SubChunk.ContainBlockPalette) :
+                if SubChunk.ContainBlockPalette[i].__class__ is not int : continue
+                SubChunk.ContainBlockPalette[i] = global_palette[j]
         #获取区块实体数据
         EntityIndexKey = b"digp" + LevelDBKey
         try :

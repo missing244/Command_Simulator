@@ -71,10 +71,12 @@ class Block(metaclass=BlockMeta) :
     @classmethod
     def from_nbt(cls, nbt_obj:nbt.TAG_Compound) :
         dict1 = {}
-        for i,j in nbt_obj.items() :
-            if j.__class__ is nbt.TAG_String : dict1[i] = j.value
-            elif j.__class__ is nbt.TAG_Int : dict1[i] = j.value
-            elif j.__class__ is nbt.TAG_Byte : dict1[i] = bool(j.value)
+        states_tag = nbt_obj.get("states", {})
+        if isinstance(states_tag, (nbt.TAG_Compound, dict)):
+            for i,j in states_tag.items() :
+                if j.__class__ is nbt.TAG_String : dict1[i] = j.value
+                elif j.__class__ is nbt.TAG_Int : dict1[i] = j.value
+                elif j.__class__ is nbt.TAG_Byte : dict1[i] = bool(j.value)
         return cls(nbt_obj["name"].value, dict1)
 
     def to_nbt(self) :

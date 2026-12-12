@@ -1,3 +1,10 @@
+EnchantID = ["protection", "fire_protection", "feather_falling", "blast_protection", 
+    "projectile_protection", "thorns", "respiration", "depth_strider", "aqua_affinity", 
+    "sharpness", "smite", "bane_of_arthropods", "knockback", "fire_aspect", "looting", 
+    "efficiency", "silk_touch", "unbreaking", "fortune", "power", "punch", "flame", 
+    "infinity", "luck_of_the_sea", "lure", "frost_walker", "mending", "binding_curse",
+    "vanishing_curse", "impaling", "riptide", "loyalty", "channeling", "multishot", "piercing",
+    "quick_charge", "soul_speed", "swift_sneak", "wind_burst", "density", "breach", "lunge"]
 
 ITEM_ID_UPGRADE_MAP = {
     # ---------- 简单映射（无附加值） ----------
@@ -167,6 +174,6 @@ def UpgradeItem(id: str, aux:int=None) -> str :
         key = (id, aux)
         if key in ITEM_ID_UPGRADE_MAP: return ITEM_ID_UPGRADE_MAP[key]
 
-    if aux in ITEM_ID_UPGRADE_MAP: return ITEM_ID_UPGRADE_MAP[id]
+    if id in ITEM_ID_UPGRADE_MAP: return ITEM_ID_UPGRADE_MAP[id]
 
     return id

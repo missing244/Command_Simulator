@@ -121,7 +121,8 @@ class BlockPermutationType :
         return value.__hash__()  == self.__hash
 
 
-    def __init__(self, id:str, state:Union[str, Dict[str, Union[str, bool, int]]]={}, waterlogged:bool=False, version:int=17959425) :
+    def __init__(self, id:str, state:Union[str, Dict[str, Union[str, bool, int]]]={}, 
+            waterlogged:bool=False, version:int=17959425) :
         Identifier, States = MCBELab.TransforBlock(id, state)
         self.Identifier:str = Identifier
         self.States:Dict[str, Union[str, bool, int]] = types.MappingProxyType(States)
@@ -144,7 +145,7 @@ class BlockPermutationType :
             elif j.__class__ is nbt.TAG_Int : States[i] = j.value
             elif j.__class__ is nbt.TAG_String : States[i] = j.value
 
-        return cls(Identifier, States, Version)
+        return cls(Identifier, States, version=Version)
 
     def to_nbt(self) -> nbt.TAG_Compound :
         node = nbt.NBT_Builder()

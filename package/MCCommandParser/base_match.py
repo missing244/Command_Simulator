@@ -274,8 +274,7 @@ class Int(Match_Base) :
         if a and (self.support_range[0] <= int(a.group()) <= self.support_range[1]) : 
             return {"type":self.token_type, "token":int(a.group()), "start":_match.start(), "end":_match.end()}
         elif a is None : raise Not_Match(">>%s<< 并不是有效的数值" % _match.group(), pos=(_match.start(),_match.end()), word=_match.group())
-        else : raise Not_Match(">>%s<< 并不处于有效的范围()" % (_match.group(), self.support_range[0],
-            self.support_range[1]), pos=(_match.start(),_match.end()), word=_match.group())
+        else : raise Not_Match(">>%s<< 并不处于有效的数值范围" % (_match.group(), ), pos=(_match.start(),_match.end()), word=_match.group())
         
     def _auto_complete(self) -> Dict[str,str]:
         aaaa = ""
