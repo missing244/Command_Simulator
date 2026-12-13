@@ -2,7 +2,8 @@ import threading, os, zipfile, json, functools, re, inspect, traceback, time, ra
 from . import jsonc, nbt
 from .. import Constants, MCCommandParser, MCStructureManage, np
 from pathlib import Path
-from typing import List, Dict, Union, Literal, Tuple, TypedDict, Callable, Optional, Type, Protocol, Sequence, Any
+from typing import List, Dict, Set, Union, Literal, Tuple, TypedDict
+from typing import Callable, Optional, Type, Protocol, Sequence, Any
 HARDCORE_FILE = zipfile.ZipFile(os.path.realpath(os.path.join(__file__, "..", "..", "hardcore.zip")), "r")
 CommonStructure = MCStructureManage.CommonStructure
 ParserResult = MCCommandParser.ParserResult
@@ -48,7 +49,7 @@ class StartupGameSource :
         self.AIM_ASSIST:Dict[str, None] = {}
         self.TEMPLATE_POOL:Dict[str, None] = {}
         self.TEMPLATE_STRUCTURE:Dict[str, None] = {}
-        self.MCFUNCTIONS:Dict[str, Tuple[str, Tuple[int, int, int], List[str]]] = {}
+        self.MCFUNCTIONS:Dict[str, Tuple[str, Tuple[int, int, int], List[Union[str, RunTimeCallback]]]] = {}
 
         if not main_thread.IsChallenge : self.__pack_loader__()
 
@@ -342,7 +343,7 @@ class StartupGameSource :
                 except : ErrorAppend("entity错误(JsonParserError)：%s" % file_path) ; continue
                 try : entity_id = content['minecraft:entity']['description']['identifier']
                 except : ErrorAppend("entity错误(JsonKeyPathError)：%s" % file_path) ; continue
-                
+
                 entity_data = content.get("minecraft:entity", {})
                 if not isinstance(entity_data.get("events", None), dict) : entity_data["events"] = {}
                 if not isinstance(entity_data.get("components", None), dict) : entity_data["components"] = {}
@@ -563,7 +564,7 @@ class StartupGameSource :
                 try : content = open(file_path, "r", encoding="utf-8").read().split("\n")
                 except : ErrorAppend("functions错误(TextDecodeError)：%s" % file_path) ; continue
 
-                name = str(file_path.relative_to(target_path)).replace("\\", "/")
+                name = str(file_path.relative_to(target_path)).replace("\\", "/")[:-11]
                 self.MCFUNCTIONS[name] = (str(file_path), self.BP_folders.get(BP_path), content)
         return BP_read_errors
 
@@ -587,8 +588,9 @@ class StartupGameSource :
                 if not any(data.values()) : continue
                 new_data = {i:j for i,j in data.items() if j}
                 html_content = html_content.replace(ph, json.dumps(new_data), 1)
-            uid = self.main_thread.WebsiteRegister(html_content)
-            HtmlClass.setTimeOut(2, webbrowser.open_new, f"http://localhost:32323/?tempfile={uid}")
+            if self.main_thread.WebsiteRegister :
+                website = self.main_thread.WebsiteRegister(html_content)
+                HtmlClass.setTimeOut(2, webbrowser.open_new, website)
 
         return self
 
@@ -596,11 +598,15 @@ class DimensionManager:
     """管理多个维度（世界）"""
 
     def __init__(self, main_thread:"MinecraftSimulator") :
-        from .dimension import Dimension, SQLiteDataBase
+        from .dimension import Dimension
+        self.__main_thread:MinecraftSimulator = main_thread
         self.__dimensions: Dict[str, Dimension] = {}
 
         for k in Constants.DIMENSION_INFO.keys() :
             self.__dimensions[k] = Dimension(main_thread, k)
+
+    def __iter__(self):
+        return iter(self.__dimensions.items())
 
     def __tick__(self) :
         for _dim in self.__dimensions.values() :
@@ -685,7 +691,6 @@ class TickEventScheduler :
             if result == "break" : continue
             if interval_time : self.register_interval(interval_time, callback)
         if calls : del self.__events_start[self.__global_tick]
-        self.__global_tick += 1
 
     def __tick_end__(self) -> None:
         """
@@ -698,6 +703,7 @@ class TickEventScheduler :
             if result == "break" : continue
             if interval_time : self.register_interval(interval_time, callback, True)
         if calls : del self.__events_end[self.__global_tick]
+        self.__global_tick += 1
 
 class StructureManager:
     """管理 .mcstructure 文件，支持懒加载和双模式保存"""
@@ -706,17 +712,25 @@ class StructureManager:
         self.__challenge = main_thread.IsChallenge
         self.__root_dir = main_thread.WorldPath / "structures"
         self.__cache: Dict[str, MCStructureManage.CommonStructure] = {}
-        for path in self.__root_dir.glob("*.mcstructure") : 
-            self.__cache[path.stem] = path.absolute()
+        if not main_thread.IsChallenge : 
+            for path in self.__root_dir.glob("*.mcstructure") : 
+                self.__cache[path.stem] = path.absolute()
 
     def __contains__(self, item:str):
         return item in self.__cache
 
     def __delitem__(self, key:str):
-        if key in self.__cache : del self.__cache[key]
+        path = self.__cache.pop(key, None)
+        if isinstance(path, Path) :                    # 懒加载前是磁盘路径
+            try : os.remove(path)
+            except FileNotFoundError : pass
+            return None
+        file_path = self.__root_dir / f"{key}.mcstructure"   # 内存结构：顺手清掉可能存在的同名文件
+        if file_path.exists() : os.remove(file_path)
 
     def __set_structure_outside__(self, name:str, path:Path) :
         self.__cache[name] = path
+
 
     def get_structure(self, name:str) :
         if name not in self.__cache: return None
@@ -731,13 +745,13 @@ class StructureManager:
         if mode == "memory" or self.__challenge : return None
         self.__root_dir.mkdir(parents=True, exist_ok=True)
         file_path = self.__root_dir / f"{name}.mcstructure"
-        with open(file_path, 'wb') as _f : structure.save_as(_f)
+        with open(file_path, 'wb') as _f : structure.save_as(_f, MCStructureManage.Codecs.MCSTRUCTURE)
 
 
-    def create_structure(self, dimension, start_pos: Sequence[int], end_pos: Sequence[int]) -> CommonStructure:
-        from .block import BlockCommandComponent
-        from .dimension import Dimension, UnactiveChunksError
-        from package.MCBELab.block_entity import GetNbtUID, GenerateCommandBlockNBT
+    def create_structure(self, dimension, start_pos:Sequence[int], end_pos:Sequence[int],
+            include_blocks:bool=True, include_entities:bool=True, unload_ok:bool=False) -> CommonStructure:
+        from .dimension import Dimension, UnloadedChunksError
+        from package.MCBELab.block_entity import GetNbtUID, GenerateBlockEntityNBT
         if not isinstance(dimension, Dimension) : raise ValueError("无效的dimension参数")
 
         dim_height = dimension.Height
@@ -752,78 +766,214 @@ class StructureManager:
         size_x, size_y, size_z = x2 - x1 + 1, y2 - y1 + 1, z2 - z1 + 1
         StructureObj = CommonStructure((size_x, size_y, size_z))
         target = StructureObj.block_index
+        # 记录结构的世界原点：加载时实体的相对坐标 = 存档 Pos - origin
+        StructureObj.origin[0], StructureObj.origin[1], StructureObj.origin[2] = x1, y1, z1
 
-        #转移方块调色板数据
-        struct_blocks:List[CommonStructure.BLOCKTYPE] = []
-        struct_blocks_nbt_int_tag:List[Union[None, int]] = []
-        for _permutation in dimension.Permutations :
-            struct_block = CommonStructure.BLOCKTYPE(_permutation.name, _permutation.states)
-            struct_blocks.append(struct_block)
-            __tag = GetNbtUID(_permutation.name)
-            if __tag == 1 : struct_blocks_nbt_int_tag.append(1)
-            else : struct_blocks_nbt_int_tag.append(None)
-        StructureObj.block_palette.__init__(struct_blocks)
+        if include_blocks :
+            #转移方块调色板数据
+            struct_blocks:List[CommonStructure.BLOCKTYPE] = []
+            struct_blocks_nbt_int_tag:List[Union[None, int]] = []
+            for _permutation in dimension.Permutations :
+                struct_block = CommonStructure.BLOCKTYPE(_permutation.name, _permutation.states)
+                struct_blocks.append(struct_block)
+                __tag = GetNbtUID(_permutation.name)
+                if __tag == 1 : struct_blocks_nbt_int_tag.append(1)
+                elif __tag == 2 : struct_blocks_nbt_int_tag.append(2)
+                else : struct_blocks_nbt_int_tag.append(None)
+            StructureObj.block_palette.__init__(struct_blocks)
 
-        # 涉及的 chunk 范围
-        cx_min, cx_max, cz_min, cz_max = x1//16, x2//16, z1//16, z2//16
-        # ---- 1. 预校验：所有涉及 chunk 已加载且活跃 ----
-        for cx in range(x1//16*16, (x2//16*16)+16, 16):
-            for cz in range(z1//16*16, (z2//16*16)+16, 16):
-                if not dimension.is_chunk_active((cx, 0, cz)) : 
-                    raise UnactiveChunksError(f"区块{(cx, cz)}不是活跃区块")
-        # ---- 2. 逐 chunk、逐行切片拷贝 ----
-        for cx in range(cx_min, cx_max + 1):
-            for cz in range(cz_min, cz_max + 1):
-                chunk = dimension.__get_chunk__((cx, cz), False)
-                src = chunk.BlockIndex
+            # 涉及的 chunk 范围
+            cx_min, cx_max, cz_min, cz_max = x1//16, x2//16, z1//16, z2//16
+            # ---- 1. 预校验：所有涉及 chunk 已加载且活跃 ----
+            if not unload_ok :
+                for cx in range(x1//16*16, (x2//16*16)+16, 16):
+                    for cz in range(z1//16*16, (z2//16*16)+16, 16):
+                        if not dimension.is_chunk_active((cx, 0, cz)) : 
+                            raise UnloadedChunksError(f"区块{(cx, cz)}不是活跃区块")
+            # ---- 2. 逐 chunk、逐行切片拷贝 ----
+            for cx in range(cx_min, cx_max + 1):
+                for cz in range(cz_min, cz_max + 1):
+                    try : chunk = dimension.__get_chunk__((cx, cz), False)
+                    except : continue
+                    src = chunk.BlockIndex
 
-                # 该 chunk 与请求范围的交集（全局坐标）
-                posx_low = max(cx*16, x1)
-                posx_high = min(cx*16 + 15, x2)
-                chunk_z_low = max(cz*16, z1) % 16
-                chunk_z_high = (min(cz*16 + 15, z2) % 16) + 1
-                z_len = chunk_z_high - chunk_z_low
-                struct_z_low = cz*16 + chunk_z_low - z1        # ★ 外层算一次
+                    # 该 chunk 与请求范围的交集（全局坐标）
+                    posx_low = max(cx*16, x1)
+                    posx_high = min(cx*16 + 15, x2)
+                    chunk_z_low = max(cz*16, z1) % 16
+                    chunk_z_high = (min(cz*16 + 15, z2) % 16) + 1
+                    z_len = chunk_z_high - chunk_z_low
+                    struct_z_low = cz*16 + chunk_z_low - z1        # ★ 外层算一次
 
-                for chunk_x in range(posx_low%16, (posx_high%16)+1) :
-                    for chunk_y in range(y1-dim_height_min, y2+1-dim_height_min) :
-                        chunk_idx_origin = (chunk_x * dim_height + chunk_y) * 16
-                        src_start = chunk_idx_origin + chunk_z_low
-                        src_end = chunk_idx_origin + chunk_z_high
-                        struct_idx_origin = ((cx*16+chunk_x-x1) * size_y + (chunk_y+dim_height_min-y1)) * size_z
-                        tgt_start = struct_idx_origin + struct_z_low
-                        tgt_end = tgt_start + z_len
-                        scr_sclice = src[src_start:src_end]
-                        target[tgt_start:tgt_end] = scr_sclice
+                    for chunk_x in range(posx_low%16, (posx_high%16)+1) :
+                        for chunk_y in range(y1-dim_height_min, y2+1-dim_height_min) :
+                            chunk_idx_origin = (chunk_x * dim_height + chunk_y) * 16
+                            src_start = chunk_idx_origin + chunk_z_low
+                            src_end = chunk_idx_origin + chunk_z_high
+                            struct_idx_origin = ((cx*16+chunk_x-x1) * size_y + (chunk_y+dim_height_min-y1)) * size_z
+                            tgt_start = struct_idx_origin + struct_z_low
+                            tgt_end = tgt_start + z_len
+                            scr_sclice = src[src_start:src_end]
+                            target[tgt_start:tgt_end] = scr_sclice
 
-                        for idx, block_idx in enumerate(scr_sclice) :
-                            if not struct_blocks_nbt_int_tag[block_idx] : continue
-                            cb_nbt_tag = GenerateCommandBlockNBT("CommandBlock")
-                            if dimension.Permutations[block_idx].states.get("conditional_bit", False) :
-                                cb_nbt_tag["conditionalMode"] = nbt.TAG_Byte(1)
-                            cb_nbt_tag["TrackOutput"] = nbt.TAG_Byte(0)
-                            cb_nbt_tag["Version"] = nbt.TAG_Int(36)
+                            for idx, block_idx in enumerate(scr_sclice) :
+                                int_tag = struct_blocks_nbt_int_tag[block_idx]
+                                if not int_tag : continue      # 只有容器 / 命令方块带方块实体数据
 
-                            BlockObj = chunk.BlockEntities.get(src_start+idx)
-                            if not BlockObj : StructureObj.block_nbt[tgt_start+idx] = cb_nbt_tag ; continue
-                            _comp:BlockCommandComponent = BlockObj.get_component(BlockCommandComponent)
-                            if not _comp : StructureObj.block_nbt[tgt_start+idx] = cb_nbt_tag ; continue
-                            cb_nbt_tag["Command"] = nbt.TAG_String(_comp.Command)
-                            cb_nbt_tag["CustomName"] = nbt.TAG_String(_comp.CustomName)
-                            cb_nbt_tag["auto"] = nbt.TAG_Byte(_comp.Auto)
-                            cb_nbt_tag["TickDelay"] = nbt.TAG_Int(_comp.TickDelay)
-                            StructureObj.block_nbt[tgt_start+idx] = cb_nbt_tag
+                                # 方块实体数据不在调色板里，要从世界里的方块对象上读
+                                world_pos = (cx * 16 + chunk_x,
+                                    chunk_y + dim_height_min,
+                                    cz * 16 + chunk_z_low + idx)
+                                try : block_obj = dimension.get_block(world_pos)
+                                except Exception : continue
+
+                                block_nbt = block_obj.serialization()
+                                if block_nbt is None : continue
+                                StructureObj.block_nbt[tgt_start + idx] = block_nbt
+
+        else : StructureObj.block_index.clear()
+
+        if include_entities :
+            from .entity import Entity, Player
+            for entity in dimension.EntityCache :
+                if not isinstance(entity, Entity) or isinstance(entity, Player) : continue
+                if not entity.IsValid : continue
+                if entity.VehicleEntity is not None : continue      # 乘客随载具一起序列化，避免重复
+                pos = entity.Pos
+                if not(x1 <= math.floor(pos[0]) <= x2) : continue
+                if not(y1 <= math.floor(pos[1]) <= y2) : continue
+                if not(z1 <= math.floor(pos[2]) <= z2) : continue
+
+                try : entity_tag = entity.serialization()
+                except Exception : traceback.print_exc() ; continue
+                StructureObj.entity_nbt.append(entity_tag)
 
         return StructureObj
 
-    def place_structure(self) :
-        raise NotImplementedError()
+    def place_structure(self, name:str, dimension, to_pos:Sequence[float],
+            rotation:Literal["0_degrees", "90_degrees", "180_degrees", "270_degrees"]="0_degrees",
+            mirror:Literal["none", "x", "z", "xz"]="none",
+            include_entities:bool=True, include_blocks:bool=True,
+            integrity:float=100.0, seed:str=None) :
+        """
+        把已加载的结构放到 dimension 的 to_pos 处（一次性放置，不做逐方块/逐层动画）。
+        -----------------------
+        * rotation   : 0/90/180/270 度，先做镜像再旋转（与命令参数顺序一致）
+        * mirror     : none / x / z / xz
+        * integrity  : 完整度百分比，0~100；<100 时按比例随机跳过方块
+        * seed       : 完整度随机种子，None 表示用随机序列
+        * waterlogged 与 CommonStructure.contain_index 按约定不处理
+        -----------------------
+        :return: 本次放置生成并登记进世界的实体列表（include_entities=False 时为空）
+        """
+        from .dimension import Dimension, UnloadedChunksError
+        from .entity import Entity
 
-class DebugTerminalManager :
+        if not isinstance(dimension, Dimension) : raise TypeError("dimension 传入了非维度对象")
+        if len(to_pos) < 3 : raise ValueError("to_pos 至少需要 3 个分量")
+
+        structure_obj = self.get_structure(name)
+        if structure_obj is None : raise ValueError("不存在的结构：%s" % name)
+
+        main_thread = dimension.MainThread
+        BlockPermutation = main_thread.SimulatorModule.BlockPermutation
+        size = [int(i) for i in structure_obj.size]
+        origin = [int(i) for i in structure_obj.origin]
+        start = [math.floor(i) for i in to_pos[:3]]
+        height_min, height_max = dimension.HeightMin, dimension.HeightMax
+        rng = random.Random(seed) if seed is not None else random.Random()
+
+        def transform(pos_x:int, pos_z:int) -> Tuple[int, int] :
+            """先镜像再旋转"""
+            mirror_x, mirror_z = pos_x, pos_z
+            if mirror in ("x", "xz") : mirror_x = size[0] - 1 - mirror_x
+            if mirror in ("z", "xz") : mirror_z = size[2] - 1 - mirror_z
+            if rotation == "90_degrees" : mirror_x, mirror_z = size[2] - 1 - mirror_z, mirror_x
+            elif rotation == "180_degrees" : mirror_x, mirror_z = size[0] - 1 - mirror_x, size[2] - 1 - mirror_z
+            elif rotation == "270_degrees" : mirror_x, mirror_z = mirror_z, size[0] - 1 - mirror_x
+            return mirror_x, mirror_z
+
+        # 预扫描：目标包围盒覆盖的区块必须都在内存里，避免放到一半才抛异常
+        if include_blocks and start[1] < height_max and start[1] + size[1] - 1 >= height_min :
+            if rotation in ("90_degrees", "270_degrees") :
+                extent_x, extent_z = size[2], size[0]
+            else :
+                extent_x, extent_z = size[0], size[2]
+            for chunk_x in range(start[0] // 16, (start[0] + extent_x - 1) // 16 + 1) :
+                for chunk_z in range(start[2] // 16, (start[2] + extent_z - 1) // 16 + 1) :
+                    if not dimension.is_chunk_active((chunk_x * 16, 0, chunk_z * 16)) :
+                        raise UnloadedChunksError("区块(%d, %d)未载入内存，无法放置结构" % (chunk_x, chunk_z))
+
+        # 遍历所有要放的方块（含完整度随机跳过）
+        if include_blocks and structure_obj.block_index :
+            for pos_x in range(size[0]) :
+                for pos_y in range(size[1]) :
+                    for pos_z in range(size[2]) :
+                        index = (pos_x * size[1] + pos_y) * size[2] + pos_z
+                        block = structure_obj.block_palette[structure_obj.block_index[index]]
+                        if block is None or block.name == "minecraft:structure_void": continue
+                        
+                        offset_x, offset_z = transform(pos_x, pos_z)
+                        target = (start[0] + offset_x, start[1] + pos_y, start[2] + offset_z)
+                        if not(height_min <= target[1] < height_max) : continue
+                        if integrity < 100 and rng.uniform(0, 100) > integrity : continue
+                        permutation = BlockPermutation(block.name, dict(block.states))
+
+                        dimension.set_block_permutation(target, permutation)
+                        block_nbt = structure_obj.block_nbt.get(index)
+                        if block_nbt is not None :
+                            block_obj = dimension.get_block(target)
+                            block_obj.deserialization(block_nbt)
+                            # deserialization 会把 x/y/z 读成结构里的原始坐标，
+                            # 放到新位置后必须改回目标坐标，否则缓存的方块实体位置是错的
+                            block_obj.x = target[0]
+                            block_obj.y = target[1]
+                            block_obj.z = target[2]
+
+        # 实体：位置 = 存档 Pos - structure_world_origin + 放置起点，并同步旋转/镜像
+        entity_list:List["Entity"] = []
+        if include_entities and structure_obj.entity_nbt :
+            EntityClass = main_thread.SimulatorModule.Entity
+            for entity_tag in list(structure_obj.entity_nbt) :
+                pos_tag = entity_tag.get("Pos")
+                if not isinstance(pos_tag, nbt.TAG_List) or len(pos_tag) != 3 : continue
+                offset_x = float(pos_tag[0].value) - origin[0]
+                offset_y = float(pos_tag[1].value) - origin[1]
+                offset_z = float(pos_tag[2].value) - origin[2]
+                if mirror in ("x", "xz") : offset_x = size[0] - 1 - offset_x
+                if mirror in ("z", "xz") : offset_z = size[2] - 1 - offset_z
+                if rotation == "90_degrees" : offset_x, offset_z = size[2] - 1 - offset_z, offset_x
+                elif rotation == "180_degrees" : offset_x, offset_z = size[0] - 1 - offset_x, size[2] - 1 - offset_z
+                elif rotation == "270_degrees" : offset_x, offset_z = offset_z, size[0] - 1 - offset_x
+
+                target_pos = [start[0] + offset_x, start[1] + offset_y, start[2] + offset_z]
+                if not(height_min <= target_pos[1] < height_max) : continue
+
+                entity = EntityClass.deserialization(entity_tag, dimension, enable_old_uniqueID=False)
+                if entity is None : continue
+                for index in range(3) : entity.Pos[index] = np.float32(target_pos[index])
+
+                # 朝向：先镜像再旋转（与方块变换一致）
+                yaw = float(entity.Rotation[0])
+                if mirror in ("x", "xz") : yaw = -yaw
+                if mirror in ("z", "xz") : yaw = 180.0 - yaw
+                if rotation == "90_degrees" : yaw += 90.0
+                elif rotation == "180_degrees" : yaw += 180.0
+                elif rotation == "270_degrees" : yaw += 270.0
+                entity.Rotation[0] = np.float32(yaw % 360.0)
+
+                chunk = dimension.__load_chunk__((math.floor(target_pos[0]) // 16, math.floor(target_pos[2]) // 16))
+                if entity not in chunk.Entities : chunk.Entities.append(entity)
+                if entity not in dimension.EntityCache : dimension.EntityCache.append(entity)
+                entity_list.append(entity)
+
+        return entity_list
+
+class TerminalManager :
 
     def __init__(self, main_thread:"MinecraftSimulator") -> None :
         from .. import CommandClass
-        from ..DebugUtility import TestDataSave
+        from ..DebugUtility import DebugManager
         self.MainThread = main_thread
         Overworld = self.MainThread.DimensionManager.get_dimension("overworld")
 
@@ -833,7 +983,7 @@ class DebugTerminalManager :
             CommandClass.CompileError, CommandClass.CommandResult]]]], None] = None                #终端命令执行回调函数
         self.DefaultContext = CommandClass.CommandContext("Server", Overworld, [0, 0, 0], [0, 0])
 
-        self.TestFeedbackCache:Dict[int, TestDataSave] = {}
+        self.DebugManager:DebugManager = DebugManager(self.MainThread)
 
     def __tick__(self) :
         if not self.TerminalSending : return None
@@ -895,19 +1045,6 @@ class DebugTerminalManager :
 
         return TerminalFeedback
 
-    def __create_feedback__(self) :
-        from ..DebugUtility import TestDataSave
-        tick = self.MainThread.MinecraftWorld.Time.CurrentTick.value
-        return self.TestFeedbackCache.setdefault(tick, TestDataSave(self.MainThread))
-
-    def __get_feedback__(self) :
-        tick = self.MainThread.MinecraftWorld.Time.CurrentTick.value
-        return self.TestFeedbackCache.get(tick)
-
-    def __clear_all_feedback__(self) :
-        self.TestFeedbackCache.clear()
-
-
 
     def run_command(self, command:str) :
         from .. import DebugUtility
@@ -919,7 +1056,7 @@ class DebugTerminalManager :
 
     def set_run_callback(self, callback:Callable[[List[Tuple[str, Any]]], None]) :
         self.TerminalRunCallback = callback
-    
+
     def set_command(self, s:str) :
         self.TerminalCommand = s
         self.TerminalSending = True
@@ -936,6 +1073,147 @@ class SimulatorModule :
         self.ItemStack:Type[ItemStack] = bind_context(context)(ItemStack)
         self.BlockPermutation:Type[BlockPermutation] = bind_context(context)(BlockPermutation)
 
+class FunctionScheduledManager :
+    """
+    /schedule 的计划表。
+
+    四类计划：
+        delay                       —— 若干刻后执行一次（t 刻 / s 秒 / d 天）
+        on_area_loaded area         —— 矩形区域内的全部区块载入后执行一次
+        on_area_loaded circle       —— 中心区块周围半径 r 个区块（切比雪夫距离，即正方形）
+                                       内的全部区块载入后执行一次
+        on_area_loaded tickingarea  —— 指定常加载区域出现后执行一次
+
+    命中后计划即被移除；函数体从 GameSource.MCFUNCTIONS 中查找并执行。
+    """
+
+    UNIT_TICKS = {"t": 1, "s": 20, "d": 24000}
+
+    def __init__(self, main_thread:"MinecraftSimulator") :
+        self.MainThread = main_thread
+        self.__delay:List[List[Any]] = []                       # [函数名, 剩余刻]
+        self.__area:List[Dict[str, Any]] = []                   # 区域计划
+
+
+    # ───────────────────────── 查询 ─────────────────────────
+    def __all_loaded(self, dimension, start:Tuple[int, int], end:Tuple[int, int]) -> bool :
+        from .dimension import Dimension
+        if not isinstance(dimension, Dimension) : raise TypeError("dimension 传入了非维度对象")
+
+        for cx in range(start[0], end[0] + 1) :
+            for cz in range(start[1], end[1] + 1) :
+                if not dimension.is_chunk_active((cx * 16, 0, cz * 16)) : return False
+        return True
+
+    def __tickingarea_loaded(self, dimension, name:str) -> bool :
+        from .dimension import Dimension
+        if not isinstance(dimension, Dimension) : raise TypeError("dimension 传入了非维度对象")
+        return dimension.TickingArea.has_tickingarea(name)
+
+    def __to_chunk(self, pos:Sequence[float]) -> Tuple[int, int] :
+        return math.floor(pos[0]) // 16, math.floor(pos[2]) // 16
+
+    # ───────────────────────── 添加计划 ─────────────────────────
+    def add_delay(self, function:str, time:int, unit:str="t", replace:bool=True) :
+        """加入延时计划；replace=True 时先移除该函数的旧延时计划（默认行为）"""
+        if replace : self.clear_delay(function)
+        ticks = max(0, int(time)) * self.UNIT_TICKS.get(unit.lower(), 1)
+        if time == 0 : return self.__run(function, immediately=True)
+        else : self.__delay.append([function, ticks])
+        return ticks
+
+    def add_area(self, function:str, context, start_pos:Sequence[float],
+            end_pos:Sequence[float]) :
+        """矩形区域；区域已全部载入则立即执行"""
+        from ..CommandClass.__private import CommandContext
+        if not isinstance(context, CommandContext) : raise TypeError("context 传入了非上下文对象")
+        x1, z1 = self.__to_chunk(start_pos)
+        x2, z2 = self.__to_chunk(end_pos)
+        return self.__add_area(function, context, (min(x1, x2), min(z1, z2)),
+            (max(x1, x2), max(z1, z2)))
+
+    def add_circle(self, function:str, context, center_pos:Sequence[float], radius:int) :
+        """圆形区域；半径单位为区块，按切比雪夫距离展开为正方形"""
+        from ..CommandClass.__private import CommandContext
+        if not isinstance(context, CommandContext) : raise TypeError("context 传入了非上下文对象")
+        cx, cz = self.__to_chunk(center_pos)
+        r = max(0, int(radius))
+        return self.__add_area(function, context, (cx-r, cz-r), (cx+r, cz+r))
+
+    def add_tickingarea(self, function:str, context, name:str) :
+        """常加载区域；已经存在则立即执行，否则等它被创建"""
+        from ..CommandClass.__private import CommandContext
+        if not isinstance(context, CommandContext) : raise TypeError("context 传入了非上下文对象")
+        if self.__tickingarea_loaded(context.dimension, name) :
+            return self.__run(function, context, immediately=True)
+        self.__area.append({"Function":function, "Context":context, "TickingArea":name})
+        return True
+
+    def __add_area(self, function:str, context, start:Tuple[int, int], end:Tuple[int, int]) :
+        from ..CommandClass.__private import CommandContext
+        if not isinstance(context, CommandContext) : raise TypeError("context 传入了非上下文对象")
+        if self.__all_loaded(context.dimension, start, end) :
+            return self.__run(function, context, immediately=True)
+        self.__area.append({"Function":function, "Context":context, "Start":start, "End":end})
+        return True
+
+    # ───────────────────────── 移除计划 ─────────────────────────
+    def clear(self, function:str) -> int :
+        """移除该函数的全部计划（延时 + 区域）"""
+        return self.clear_delay(function) + self.clear_area(function)
+
+    def clear_delay(self, function:str) -> int :
+        return self.__remove(self.__delay, lambda e : e[0] == function)
+
+    def clear_area(self, function:str) -> int :
+        return self.__remove(self.__area, lambda e : e["Function"] == function)
+
+    def clear_tickingarea(self, name:str, function:str=None) -> int :
+        """按常加载区域名移除；function 为 None 时移除该区域的全部计划"""
+        return self.__remove(self.__area, lambda e : e.get("TickingArea") == name
+            and (function is None or e["Function"] == function))
+
+    @staticmethod
+    def __remove(entries:list, match:Callable[[Any], bool]) -> int :
+        before = len(entries)
+        entries[:] = [entry for entry in entries if not match(entry)]
+        return before - len(entries)
+
+    # ───────────────────────── 每刻推进 ─────────────────────────
+    def __tick__(self) :
+        for entry in list(self.__delay) :
+            if all(e is not entry for e in self.__delay) : continue     # 已被其他计划清除
+            entry[1] -= 1
+            if entry[1] <= 0 :
+                self.__delay[:] = [e for e in self.__delay if e is not entry]
+                self.__run(entry[0])
+
+        for entry in list(self.__area) :
+            if all(e is not entry for e in self.__area) : continue      # 已被其他计划清除
+            if entry.get("TickingArea") is not None :
+                if not self.__tickingarea_loaded(entry["Context"].dimension, entry["TickingArea"]) : continue
+            else :
+                if not self.__all_loaded(entry["Context"].dimension, entry["Start"], entry["End"]) : continue
+            self.__area[:] = [e for e in self.__area if e is not entry]
+            self.__run(entry["Function"], entry["Context"])
+
+    # ───────────────────────── 执行 ─────────────────────────
+    def __run(self, function:str, context=None, immediately=False) :
+        from ..CommandClass import CommandContext, CommandResult
+        game = self.MainThread
+        registry = game.GameSource.MCFUNCTIONS
+        if function not in registry : return None
+
+        if context is None : context = CommandContext("Server", 
+            game.DimensionManager.get_dimension("overworld"),
+            list(game.MinecraftWorld.SpawnLocation), [0, 0])
+
+        if immediately : return game.CommandManager.run_command(context, f"function {function}", game.GameVersion)
+        result:CommandResult = game.CommandManager.run_command(context, f"function {function}", game.GameVersion)
+        result.output = "[/schedule达成条件]" + result.output
+        test_mode = self.MainThread.DebugTerminal.DebugManager.__get_feedback__()
+        if test_mode : test_mode.set_result(result)
+
 class CommandManager:
 
     def __init__(self, simulator:"MinecraftSimulator") :
@@ -945,9 +1223,10 @@ class CommandManager:
         self.CompileErrorData: Dict[str, CommandClass.CompileError] = {}
         self.CompileData: Dict[str, RunTimeCallback] = {}
 
-    def compile(self, command:str, version:Tuple[int, int, int]) :
+    def compile(self, command:str, version:Tuple[int, int, int]=None) :
         from .. import CommandClass
 
+        version = self.Simulator.GameVersion if version is None else version
         search_key = (command, version)
         if search_key in self.CompileData : return self.CompileData[search_key]
         if search_key in self.CompileErrorData : return self.CompileErrorData[search_key]
@@ -963,26 +1242,31 @@ class CommandManager:
         else: self.CompileData[search_key] = call_func
         return call_func
 
-    def run_command(self, context, command:str, version:Tuple[int, int, int]) :
+    def run_command(self, context, command:str, version:Tuple[int, int, int]=None) :
         from .. import CommandClass
         context: CommandClass.CommandContext
 
         if not command.strip() : return None
+        version = self.Simulator.GameVersion if version is None else version
         search_key = (command, version)
-        callback:RunTimeCallback = self.CompileData.get(search_key)
-
-        if not callback : 
-            if search_key in self.SyntaxErrorData : return self.SyntaxErrorData.get(search_key)
-            if search_key in self.CompileErrorData : return self.CompileErrorData.get(search_key)
-            callback = self.compile(command, version)
-            if search_key in self.SyntaxErrorData : return self.SyntaxErrorData.get(search_key)
-            if search_key in self.CompileErrorData : return self.CompileErrorData.get(search_key)
-        if not callable(callback) : raise RuntimeError("Command run faild", callback, command)
+        callback = self.CompileData.get(search_key)
+        if not callback : callback = self.compile(command, version)
+        if not callable(callback) : return callback
 
         try : response:CommandClass.CommandResult = callback(context, self.Simulator)
         except Exception as e : raise RuntimeError("Command run faild", callback, command) from e
         return response
 
+    def search_entity(self, selector_string:str) :
+        from .. import CommandClass
+        Overworld = self.Simulator.DimensionManager.get_dimension("overworld")
+        DefaultContext = CommandClass.CommandContext("Server", Overworld, [0, 0, 0], [0, 0])
+        result = self.run_command(DefaultContext, "testfor %s" % selector_string)
+        if isinstance(result, CommandClass.CommandResult): 
+            if not result.success : return []
+            return list(result.affected_entities[0][1])
+        elif isinstance(result, CommandClass.CompileError): raise result
+        else : raise RuntimeError("selector字符串含有语法错误")
 
 class MinecraftSimulator :
     
@@ -992,17 +1276,19 @@ class MinecraftSimulator :
         from .world import World
         from .entity import Player
         from .loot import LootTableManager
+        from .cb_run import CommandBlockRunner
 
         self.WorldPath = world_path
         self.LevelName = "New_World"                              #模拟名(可赋值)
         self.IsChallenge:bool = challenge                         #每周挑战标志位(不可赋值)
         self.IsGameStartup:bool = False                           #模拟初始化标志位(不可赋值)
         self.IsGameRunning:bool = False                           #模拟开始运行标志位(不可赋值)
+        self.IsGamePausing:bool = False                           #模拟暂停运行标志位(可赋值)
         self.IsGameError:bool = False                             #模拟错误终止标志位(不可赋值)
         self.IsGameEnding:bool = False                            #模拟正常停止标志位(不可赋值)
 
         self.ErrorCallback:Callable[[str, str], None] = None                 #内部代码异常回调函数
-        self.WebsiteRegister:Callable[[Union[bytes, str]], str] = None       #临时网页注册函数
+        self.WebsiteRegister:Callable[[Union[bytes, str]], str] = None       #临时网页注册函数（输入网页内容，返回可访问的网站链接）
 
         self.SimulatorModule = SimulatorModule(self)                                           # 包含模拟世界上下文的对象
         self.TickScheduler = TickEventScheduler()                                              # 延时/循环事件管理器
@@ -1012,11 +1298,12 @@ class MinecraftSimulator :
         self.MinecraftWorld = World(self)                                                      # 世界数据对象(磁盘交互)
         self.DimensionManager = DimensionManager(self)                                         # 维度管理器(磁盘交互)
         self.CommandManager = CommandManager(self)                                             # 命令管理器
-        self.DebugTerminal = DebugTerminalManager(self)                                        # 控制终端管理器
+        self.DebugTerminal = TerminalManager(self)                                             # 控制终端管理器
+        self.FunctionScheduled = FunctionScheduledManager(self)                                # MC函数延时管理器
+        self.CommandBlockRunner = CommandBlockRunner(self)                                     # 命令方块执行器
 
         self.OnlinePlayer:List[Player] = [                                           ]         # 在线玩家列表
         self.LoopThread:threading.Thread = threading.Thread(target=self.__game_looping__)      # Tick循环线程
-        self.__GameStopCallback = self.DimensionManager.serialization                          # 游戏停止回调
 
         try : 
             with open(self.WorldPath/"levelname.txt", mode="r", encoding="utf-8") as _f :
@@ -1029,21 +1316,18 @@ class MinecraftSimulator :
 
 
     def player_serialization(self):
-        if self.IsChallenge: return None
+        if self.IsChallenge or (not self.OnlinePlayer) : return None
 
         player_file = self.WorldPath / "playerdata.nbt"
         dict1 = nbt.TAG_Compound()
         for player in self.OnlinePlayer: dict1[str(player.UniqueID)] = player.serialization()
         nbt.write_to_nbt_file(player_file, dict1, "gzip", "little")
 
-    def player_deserialization(self):
-        if self.IsChallenge: return None
+    def player_deserialization(self, default_count=5):
         PlayerType = self.SimulatorModule.Player
 
-        player_file = self.WorldPath / "playerdata.nbt"
-        self.OnlinePlayer.clear()
         def reset_player() :
-            for i in range(len(self.OnlinePlayer), 5) : 
+            for i in range(len(self.OnlinePlayer), default_count) : 
                 _player = PlayerType()
                 _player.Dimension = self.DimensionManager.get_dimension("overworld")
                 _player.CustomName = "Player" + str(i)
@@ -1051,6 +1335,13 @@ class MinecraftSimulator :
                 _player.Pos[1] += np.float32( random.random() * 32 )
                 _player.Pos[2] += np.float32( random.random() * 32 )
                 self.OnlinePlayer.append(_player)
+
+        if self.IsChallenge: 
+            reset_player()
+            return None
+
+        player_file = self.WorldPath / "playerdata.nbt"
+        self.OnlinePlayer.clear()
 
         try : tag = nbt.read_from_nbt_file(player_file, "gzip", "little").get_tag()
         except : reset_player()
@@ -1063,14 +1354,14 @@ class MinecraftSimulator :
                 if len(self.OnlinePlayer) < 5 : reset_player()
 
 
-    def __start_up__(self) :
+    def __start_up__(self, load_player:bool=True) :
         if self.IsGameEnding : raise RuntimeError("Simulator实例已停止运行")
 
         self.IsGameStartup = True
         self.GameSource.deserialization()
         self.MinecraftWorld.deserialization()
         self.DimensionManager.deserialization()
-        self.player_deserialization()
+        if load_player : self.player_deserialization()
 
         self.IsGameStartup = False
         self.IsGameRunning = True
@@ -1079,15 +1370,16 @@ class MinecraftSimulator :
     def __ending__(self) :
         if self.IsGameEnding : raise RuntimeError("Simulator实例已结束")
         self.IsGameRunning = False
-        if self.LoopThread.ident is None : return None
+        if self.LoopThread.ident is None : 
+            self.IsGameEnding = True ; return None
+        if self.IsChallenge : 
+            self.IsGameEnding = True ; return None
 
-        self.LoopThread.join(5)
-        if (not self.IsChallenge) and (not self.WorldPath.exists()) :
-            os.makedirs(self.WorldPath, exist_ok=True)
-
+        os.makedirs(self.WorldPath, exist_ok=True)
         with open(self.WorldPath/"levelname.txt", mode="w+", encoding="utf-8") as _f : 
             _f.write(self.LevelName)
         self.MinecraftWorld.serialization()
+        self.DimensionManager.serialization()
         self.player_serialization()
         
         self.IsGameEnding = True
@@ -1095,12 +1387,18 @@ class MinecraftSimulator :
     def __game_looping__(self) :
         while self.IsGameRunning :
             try : 
-                self.MinecraftWorld.__tick__()
-                self.DimensionManager.__tick__()
-                for _player in self.OnlinePlayer : _player.__tick__()
-                self.TickScheduler.__tick_start__()
-                self.TickScheduler.__tick_end__()
-                self.DebugTerminal.__tick__()
+                if not self.IsGamePausing :
+                    self.MinecraftWorld.__tick__()
+                    self.DimensionManager.__tick__()
+                    for _player in self.OnlinePlayer : _player.__tick__()
+                    self.TickScheduler.__tick_start__()
+                    self.CommandBlockRunner.__tick__()
+                    #终端命令必须在 __tick_end__ 之前执行：测试窗口的“建记录”回调排的是
+                    #下一拍的 start 桶，只有在这里注册才能赶在下一拍命令方块执行之前生效，
+                    #否则窗口第一拍的执行结果会因为没有记录而被丢弃
+                    self.FunctionScheduled.__tick__()
+                    self.DebugTerminal.__tick__()
+                    self.TickScheduler.__tick_end__()
             except : 
                 self.IsGameRunning = False
                 self.IsGameError = True
@@ -1109,7 +1407,7 @@ class MinecraftSimulator :
                 break
             else : time.sleep(0.1)
 
-        self.__GameStopCallback()
+        self.__ending__()
 
 
 

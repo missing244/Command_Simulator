@@ -294,19 +294,19 @@ def apply_selector_position(context_location:List[float], selector_save:Selector
     """根据选择器参数计算新位置（不修改原列表）"""
     new_pos = list(np.float32(i) for i in context_location)
 
-    if "x" in selector_save: new_pos[0] = np.float32(selector_save["x"])
+    if "pos_x" in selector_save: new_pos[0] = np.float32(selector_save["x"])
     elif "relative_x" in selector_save: 
         new_pos[0] = np.float32(new_pos[0]) + np.float32(selector_save["relative_x"])
 
     # Y 轴
-    if "y" in selector_save: new_pos[0] = np.float32(selector_save["y"])
+    if "pos_y" in selector_save: new_pos[1] = np.float32(selector_save["y"])
     elif "relative_y" in selector_save: 
-        new_pos[0] = np.float32(new_pos[0]) + np.float32(selector_save["relative_y"])
+        new_pos[1] = np.float32(new_pos[1]) + np.float32(selector_save["relative_y"])
 
     # Z 轴
-    if "z" in selector_save: new_pos[0] = np.float32(selector_save["z"])
+    if "pos_z" in selector_save: new_pos[2] = np.float32(selector_save["z"])
     elif "relative_z" in selector_save: 
-        new_pos[0] = np.float32(new_pos[0]) + np.float32(selector_save["relative_z"])
+        new_pos[2] = np.float32(new_pos[2]) + np.float32(selector_save["relative_z"])
 
     return new_pos
 
@@ -330,7 +330,7 @@ def RunTime_Selector_Entity(context:CommandContext, _game:MinecraftSimulator, se
     for _dim in Constants.DIMENSION_INFO.keys() : 
         all_load_entity = _game.DimensionManager.get_dimension(_dim).EntityCache
         all_unload_entity = _game.DimensionManager.get_dimension(_dim).UnloadChunkEntityCache
-        all_entity = all_load_entity + all_unload_entity
+        all_entity = list(all_load_entity) + list(all_unload_entity)
         entity_list_copy.extend(all_entity)
         for _e in all_entity : entity_list_copy.extend(get_all_passengers(_e))
 
@@ -399,7 +399,7 @@ def RunTime_Selector_Random(context:CommandContext, _game:MinecraftSimulator, se
         for _dim in Constants.DIMENSION_INFO.keys() : 
             all_load_entity = _game.DimensionManager.get_dimension(_dim).EntityCache
             all_unload_entity = _game.DimensionManager.get_dimension(_dim).UnloadChunkEntityCache
-            all_entity = all_load_entity + all_unload_entity
+            all_entity = list(all_load_entity) + list(all_unload_entity)
             entity_list_copy.extend(all_entity)
             for _e in all_entity : entity_list_copy.extend(get_all_passengers(_e))
 
@@ -497,7 +497,7 @@ def Selector_Save_Set(_game:MinecraftSimulator, selector_save:SelectorSaveDict,
         __token = token_cursor.advance()
         key1 = "pos_%s" % selector_argument
         key2 = "relative_%s" % selector_argument
-        if __token["type"] == "Value" : selector_save[key1] = __token["token"]
+        if __token["type"] == "Static_Value" : selector_save[key1] = __token["token"]
         elif __token["type"] == "Relative_Value" :
             if len(__token["token"]) > 1 : selector_save[key2] = float(__token["token"][1:])
             else : selector_save[key2] = 0.0
@@ -536,6 +536,7 @@ def Selector_Save_Set(_game:MinecraftSimulator, selector_save:SelectorSaveDict,
             if __token["type"] == "Next_Score_Argument" : continue
             score_name = Quotation_String_transfor_2(__token["token"])
 
+            token_cursor.advance()
             range_data = Range_Complier(token_cursor)
             score_mode = "scores_if" if range_data[0] else "scores_unless"
             score_min, score_max = range_data[1], range_data[2]
@@ -698,8 +699,6 @@ def Selector_Compiler(_game:MinecraftSimulator, token_cursor:TokenCursor) :
     if selector_func is RunTime_Selector_All_Player and len(selector_save.get("type_if", {})) > 0 and \
         "minecraft:player" in selector_save["type_if"] :
         raise CompileError("@a选择器指定了非玩家条件", start_token_index, end_token_index)
-    if selector_func is RunTime_Selector_Random and selector_save["sort"] == "farthest" :
-        raise CompileError("随机选择器的数量参数不能为负数", start_token_index, end_token_index)
     if "name_if" in selector_save and len(selector_save["name_if"]) > 1 : 
         raise CompileError("选择器参数 name 具有重复指定的正选条件", start_token_index, end_token_index)
     if "name_if" in selector_save and "name_unless" in selector_save and len(selector_save["name_if"]) > 0 and len(selector_save["name_unless"]) > 0 : 
@@ -767,8 +766,12 @@ def is_npc_only_selector(selector_partial:functools.partial) -> bool:
     return False
 
 def is_single_entity_selector(selector_partial:functools.partial) -> bool :
+    if selector_partial is RunTime_Selector_Initiator : return True        # @initiator 未包装成 partial
+    if not isinstance(selector_partial, functools.partial) : return False
+
     if selector_partial.func is RunTime_Selector_Self : return True
     if selector_partial.func is RunTime_Selector_Initiator : return True
+    if selector_partial.func is RunTime_Selector_Name : return True      # 玩家名字只对应一个目标
 
     selector_var = selector_partial.keywords.get("selector_var", {})
     if selector_partial.func is RunTime_Selector_Random and "limit" not in selector_var : return True

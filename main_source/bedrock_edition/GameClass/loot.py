@@ -67,6 +67,8 @@ class LootTableManager :
                 R_Item = rule["result"]
                 if R_Item == "self" : return self_item()
                 else : return other_item(R_Item)
+            default = loot_data.get("default_loot")
+            if default is not None: return other_item(default)
             return []
         else : return self_item()
 

@@ -59,7 +59,8 @@ DEFENCE: Dict[str, Tuple[bool, bool, bool, bool, bool, bool, bool]] = {
     "void":     (False, False, False, False, False, False, False),  # 虚空
     "override": (False, False, False, False, False, False, False),  # /damage 强制伤害，无视一切减免
 }
-
+EntityValidAttr = frozenset({"UniqueID", "IsValid", "context", "serialization_dict", "Identifier", 
+    "__str__", "__repr__", "__class__"})
 
 def __detach_from_world__(entity:"Entity") -> None :
     """
@@ -70,11 +71,11 @@ def __detach_from_world__(entity:"Entity") -> None :
     dimension = entity.Dimension
     if dimension is None : return
 
-    while entity in dimension.EntityCache : dimension.EntityCache.remove(entity)
-    while entity in dimension.UnloadChunkEntityCache : dimension.UnloadChunkEntityCache.remove(entity)
+    dimension.EntityCache.discard(entity)
+    dimension.UnloadChunkEntityCache.discard(entity)
     try : chunk = dimension.__get_chunk__(entity.Pos)
     except Exception : return
-    while entity in chunk.Entities : chunk.Entities.remove(entity)
+    chunk.Entities.discard(entity)
 
 def __attach_to_world__(entity:"Entity") -> None :
     """
@@ -86,13 +87,13 @@ def __attach_to_world__(entity:"Entity") -> None :
     dimension = entity.Dimension
     if dimension is None : return
 
-    while entity in dimension.EntityCache : dimension.EntityCache.remove(entity)
-    while entity in dimension.UnloadChunkEntityCache : dimension.UnloadChunkEntityCache.remove(entity)
+    dimension.EntityCache.discard(entity)
+    dimension.UnloadChunkEntityCache.discard(entity)
     try : chunk = dimension.__get_chunk__(entity.Pos)
     except Exception :
         dimension.UnloadChunkEntityCache.append(entity) ; return
 
-    while entity in chunk.Entities : chunk.Entities.remove(entity)
+    chunk.Entities.discard(entity)
     chunk.Entities.append(entity)
     dimension.EntityCache.append(entity)
 
@@ -289,6 +290,16 @@ if "EntityComponent" :
             """检查是否拥有该效果（未过期）"""
             return effect_name in self.__effects
 
+        def get_effect_duration(self, effect_name: str) -> int :
+            """获取该效果的当前时间（未过期）"""
+            if not self.has_effect(effect_name) : return -1
+            return self.__effects[effect_name]["duration"]
+
+        def get_effect_amplifier(self, effect_name: str) -> int :
+            """获取该效果的当前等级（未过期）"""
+            if not self.has_effect(effect_name) : return -1
+            return self.__effects[effect_name]["amplifier"]
+
 
         def to_nbt(self, nbt_obj: nbt.TAG_Compound) -> None:
             """将效果列表序列化为 ActiveEffects 列表（原版格式）"""
@@ -344,13 +355,15 @@ if "EntityComponent" :
             根据乘客数量查找满足座位定义的座位。
             """
             matching = []
+            passengers_count = len(self.entity.Passengers)
             for seat in self.SeatPos :
                 min_count = seat.get('min_rider_count')
                 max_count = seat.get('max_rider_count')
-                if min_count <= len(self.entity.Passengers) <= max_count: matching.append(seat["position"])
+                if min_count <= passengers_count <= max_count: matching.append(seat["position"])
             return matching
 
         def __tick__(self) :
+            if not self.entity.Passengers: return
             pos_list = self.__find_matching_seats__()
             for i, entity in enumerate(self.entity.Passengers) :
                 entity.Pos[0] = self.entity.Pos[0] + pos_list[i][0]
@@ -944,6 +957,10 @@ class EntityComponentManager :
 
         for gname in entity.EntityGroupStack :
             if gname == entity.Identifier : continue
+            # 运行时的 _apply_add_remove 会给“没有 components 定义的组”也留一个空字典；
+            # 反序列化必须保持同样的不变量，否则 get_component(s)/has_component
+            # 按 EntityGroupStack 逐个取字典时会 KeyError（例如 minecraft:on_foot）。
+            entity.EntityComponentGroups.setdefault(gname, {})
             if gname not in comp_groups_def : continue
             group_def, comps = comp_groups_def.get(gname, {}), {}
             for comp_id, comp_data in group_def.items():
@@ -1042,18 +1059,15 @@ class Entity :
 
     HURT_IMMUNITY_TICKS = 10
     context:MinecraftSimulator = None
-    ValidAttr = {"UniqueID", "IsValid", "context", "serialization_dict", "Identifier", 
-        "__str__", "__repr__", "__class__"}
 
     def __init__(self, id:str, new:bool=True) :
-        from .world import ScoreboardIdentity
         from .dimension import Dimension
 
         self.IsValid = True
         self.UniqueID = (self.context.MinecraftWorld.OpenCount << 32) + self.context.MinecraftWorld.EntityCreateCount
         self.Dimension:Dimension = None
 
-        self.Identifier:str = id if id.startswith("minecraft:") else f"minecraft:{id}"
+        self.Identifier:str = id if ":" in id else f"minecraft:{id}"
         if self.Identifier == "minecraft:villager" : self.Identifier = "minecraft:villager_v2"
         self.Pos = [np.float32(0), np.float32(0.0), np.float32(0.0)]
         self.Rotation = [np.float32(0), np.float32(0)]
@@ -1075,7 +1089,7 @@ class Entity :
         self.Passengers:List[Entity] = []
         self.EntityGroupStack:List[str] = []
         self.EntityComponentGroups:Dict[str, Dict[str, EntityComponent]] = {}
-        self.ScoreboardIdentity = ScoreboardIdentity(self.UniqueID, ScoreboardIdentity.TypeEntity)
+        self.ScoreboardIdentity = self.context.MinecraftWorld.Scoreboard.register_identity(self)
 
         self.Damage = {"Time":0, "Value":0} 
         self.VehicleEntity: Optional[Entity] = None
@@ -1097,25 +1111,28 @@ class Entity :
                 raise AttributeError(f"can not modify diffirent type of {name} attribute")
         if name == "Identifier" and hasattr(self, name) :
             raise AttributeError(f"can not modify {name} attribute")
+        if name == "CustomName" and hasattr(self, "ScoreboardIdentity") :
+            self.ScoreboardIdentity.DisplayName = str(value)
 
         super().__setattr__(name, value)
 
     def __getattribute__(self, name:str) :
-        super_obj = super()
-        if name not in super_obj.__getattribute__("ValidAttr") and not super_obj.__getattribute__("IsValid") : 
+        if name not in EntityValidAttr and not object.__getattribute__(self, "IsValid") : 
             raise AttributeError(f"can not read LifeEnd object")
-        return super().__getattribute__(name)
+        return object.__getattribute__(self, name)
 
     def __tick__(self) :
+        DeathTime = self.DeathTime.value
         health_comp:EntityHealthComponent = self.get_component(EntityHealthComponent, bottom=True)
-        if health_comp and health_comp.CurrentValue <= 0 : self.DeathTime += 1
-        if self.DeathTime > 10 : 
+        if health_comp and health_comp.CurrentValue <= 0 : 
+            self.DeathTime += 1 ; DeathTime += 1
+        if DeathTime > 10 : 
             self.remove()
             if isinstance(self, Player) : 
                 self.DeathTime = np.int32(0)
                 health_comp.set_value(health_comp.EffectiveMax)
                 spawnradius = self.context.MinecraftWorld.GameRule.spawnradius
-                
+
                 self.Pos[0] = self.SpawnPoint[0] + random.randint(-spawnradius, spawnradius) + 0.5
                 self.Pos[1] = self.SpawnPoint[1]
                 self.Pos[2] = self.SpawnPoint[2] + random.randint(-spawnradius, spawnradius) + 0.5
@@ -1133,7 +1150,7 @@ class Entity :
         for _entity in self.Passengers.copy() : 
             if not isinstance(self, Player) : _entity.__tick__()
 
-        comp:EntityTypeFamilyComponent = self.get_components("minecraft:type_family")
+        comp:EntityTypeFamilyComponent = self.get_component("minecraft:type_family")
         if comp and "monster" in comp.Family and self.context.MinecraftWorld.Difficulty == 0 : 
             self.remove()
 
@@ -1198,15 +1215,16 @@ class Entity :
         return root
 
     @classmethod
-    def deserialization(cls, tag: nbt.TAG_Compound) -> Union[None, "Entity"]:
+    def deserialization(cls, tag: nbt.TAG_Compound, dimension, enable_old_uniqueID:bool=True) -> Union[None, "Entity"]:
         ident_tag = tag.get("Identifier")
         if not isinstance(ident_tag, nbt.TAG_String): return None
         if ident_tag.value not in cls.context.GameSource.ENTITY : return None
         entity = cls(ident_tag.value, new=False)
+        entity.Dimension = dimension
 
         # 2. 恢复唯一 ID
         uid_tag = tag.get("UniqueID")
-        if isinstance(uid_tag, nbt.TAG_Long): entity.UniqueID = uid_tag.value
+        if enable_old_uniqueID and isinstance(uid_tag, nbt.TAG_Long): entity.UniqueID = uid_tag.value
 
         # 3. 恢复位置 / 旋转 / 运动
         pos = tag.get("Pos")
@@ -1243,7 +1261,7 @@ class Entity :
                 if not isinstance(p_tag, nbt.TAG_Compound): continue
                 ident_tag = p_tag.get("Identifier")
                 if ident_tag and ident_tag.value == "minecraft:player" : passenger = Player.deserialization(p_tag, cache=True)
-                elif ident_tag : passenger = cls.deserialization(p_tag)
+                elif ident_tag : passenger = cls.deserialization(p_tag, dimension)
                 else : continue
                 if passenger : 
                     passenger.VehicleEntity = entity
@@ -1271,28 +1289,28 @@ class Entity :
                     _chunk.Entities.append(_passer)
             entity.Passengers.clear()
 
+        entity.ScoreboardIdentity = entity.context.MinecraftWorld.Scoreboard.register_identity(entity)
         return entity
 
     def serialization_dict(self) -> Dict[str, Any]:
         """
         生成仅供渲染使用的字典（可 JSON 序列化）。
         """
-        super_obj = super()
         def f32(v): return float(v)
         def vec(v): return [f32(x) for x in v]
 
         data: Dict[str, Any] = {
-            "uid":      super_obj.__getattribute__("UniqueID"),
-            "type":     super_obj.__getattribute__("Identifier"),
-            "pos":      vec(super_obj.__getattribute__("Pos")),
-            "rotation": vec(super_obj.__getattribute__("Rotation")),
-            "tags":     sorted(super_obj.__getattribute__("Tags")),
+            "uid":      object.__getattribute__(self, "UniqueID"),
+            "type":     object.__getattribute__(self, "Identifier"),
+            "pos":      vec(object.__getattribute__(self, "Pos")),
+            "rotation": vec(object.__getattribute__(self, "Rotation")),
+            "tags":     sorted(object.__getattribute__(self, "Tags")),
             "valid":    bool(self.IsValid),
             "passengers": []
         }
 
         # 乘客（递归）
-        for p in super_obj.__getattribute__("Passengers"):
+        for p in object.__getattribute__(self, "Passengers"):
             data["passengers"].append(p.serialization_dict())
 
         return data
@@ -1386,21 +1404,24 @@ class Entity :
 
     def has_component(self, component_id:Union[str, EntityComponent]) -> bool :
         if hasattr(component_id, "Identifier") : component_id = component_id.Identifier
+        ComponentGroups = self.EntityComponentGroups
         for key in self.EntityGroupStack :
-            if component_id in self.EntityComponentGroups[key] : return True
+            if component_id in ComponentGroups.get(key, {}) : return True
         return False
 
     def get_component(self, component_id:Union[str, EntityComponent], bottom:bool=False) -> Optional[EntityComponent]:
         if hasattr(component_id, "Identifier") : component_id = component_id.Identifier
         list1 = self.EntityGroupStack if bottom else reversed(self.EntityGroupStack)
+        ComponentGroups = self.EntityComponentGroups
         for key in list1 :
-            _comp = self.EntityComponentGroups[key].get(component_id)
+            _comp = ComponentGroups.get(key, {}).get(component_id)
             if _comp : return _comp
 
     def get_components(self) -> List[EntityComponent] :
         comp_dict = {}
+        ComponentGroups = self.EntityComponentGroups
         for key in self.EntityGroupStack :
-            comp_dict.update(self.EntityComponentGroups[key].items())
+            comp_dict.update(ComponentGroups.get(key, {}).items())
         return list(comp_dict.values())
 
     def trigger_event(self, event_name:str) :
@@ -1411,14 +1432,14 @@ class Entity :
 
         health_comp:EntityHealthComponent = self.get_component(EntityHealthComponent)
         if health_comp: 
-            if health_comp.CurrentValue > 0 : self.__loot__()
+            if health_comp.CurrentValue > 0 :
+                self.context.TickScheduler.register_delay(1, self.__loot__)
             health_comp.set_value(0)
         else: self.__loot__() ; self.remove()
         return True
 
     def remove(self):
         """立即将实体从世界中移除，清理所有关联。"""
-        from .dimension import Chunk
         if not self.IsValid: return False
 
         #解除载具引用，并从载具的乘客列移除
@@ -1566,10 +1587,10 @@ class Player(Entity) :
                 break
             return player
 
-        player:Player = super().deserialization(tag)
+        try : dimension = cls.context.DimensionManager.get_dimension(tag.get("Dimension").value)
+        except : dimension = cls.context.DimensionManager.get_dimension("overworld")
+        player:Player = super().deserialization(tag, dimension)
 
-        try : player.Dimension = cls.context.DimensionManager.get_dimension(tag.get("Dimension").value)
-        except : player.Dimension = cls.context.DimensionManager.get_dimension("overworld")
         player.Sneaking = bool(tag.get("Sneaking", nbt.TAG_Byte(0)).value)
         player.Climbing = bool(tag.get("Climbing", nbt.TAG_Byte(0)).value)
         player.Sprinting = bool(tag.get("Sprinting", nbt.TAG_Byte(0)).value)

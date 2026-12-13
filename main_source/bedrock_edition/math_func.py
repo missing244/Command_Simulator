@@ -19,7 +19,6 @@ def mc_rotation_base_vector(ry:float, rx:float):
     return [v3, v2, v1]
 
 
-
 class Vector3:
     """三维向量，支持常用向量运算"""
     __slots__ = ('x', 'y', 'z')
@@ -82,20 +81,15 @@ class Vector3:
         # 避免零向量导致除零，返回默认水平朝向
         if self.length_squared() < 1e-12: return 0.0, 0.0
 
-        v = self.normalize()
 
-        # 俯仰角：asin(y)，注意 Minecraft 中向下为正，所以取负
-        pitch = -math.degrees(math.asin(v.y))
+        dx, dy, dz = float(self.x), float(self.y), float(self.z)
+        if abs(dx) < 1e-12 and abs(dy) < 1e-12 and abs(dz) < 1e-12 : return 0.0, 0.0
 
-        # 水平分量平方和，用于检测是否接近垂直（此时 yaw 无意义，设为 0）
-        horizontal_sq = v.x * v.x + v.z * v.z
-        if horizontal_sq < 1e-12: return 0.0, pitch
-
-        # 偏航角：acos(z / sqrt(x^2+z^2))，再根据 x 的正负调整符号到 [-180, 180]
-        yaw = math.degrees(math.acos(v.z / math.sqrt(horizontal_sq)))
-        if v.x > 0: yaw = -yaw
-
-        return yaw, pitch
+        horizontal = math.hypot(dx, dz)
+        ry = math.degrees(math.atan2(dz, dx)) - 90.0
+        ry = (ry + 180.0) % 360.0 - 180.0          # 归一化到 [-180, 180)
+        rx = -math.degrees(math.atan2(dy, horizontal))
+        return round(ry, 6), round(rx, 6)
 
 
     def __repr__(self) -> str:
@@ -213,6 +207,39 @@ class Matrix4x4:
     def __repr__(self) -> str:
         rows = [", ".join(f"{val.value:.16f}" for val in row) for row in self.m]
         return "[" + "\n".join(rows) + "]"
+
+
+if __name__ == "__main__" :
+    # 例：正东 / 正南 / 正西 / 正北 / 抬头 / 低头 / 斜向 / 竖直 / 重合
+    EXAMPLES = (
+        ("正东 +x",      (0, 64, 0),  (10, 64, 0)),
+        ("正南 +z",      (0, 64, 0),  (0, 64, 10)),
+        ("正西 -x",      (0, 64, 0),  (-10, 64, 0)),
+        ("正北 -z",      (0, 64, 0),  (0, 64, -10)),
+        ("东南 45°",     (0, 64, 0),  (10, 64, 10)),
+        ("抬头 45°",     (0, 64, 0),  (0, 74, 10)),
+        ("低头 45°",     (0, 64, 0),  (0, 54, 10)),
+        ("抬头 30° 正东", (0, 64, 0), (10, 69.7735, 0)),
+        ("竖直向上",     (0, 64, 0),  (0, 80, 0)),
+        ("起点=终点",    (0, 64, 0),  (0, 64, 0)),
+    )
+
+    print("%-14s %-16s %-18s %9s %9s  %-24s %s" % (
+        "说明", "start", "end", "ry", "rx", "mc_rotation_pos(1,ry,rx)", "方向校验"))
+    for name, start, end in EXAMPLES :
+        ry, rx = (Vector3(*end) - Vector3(*start)).to_minecraft_rotation()
+        direction = mc_rotation_pos(1, ry, rx)
+
+        dx, dy, dz = (float(end[i]) - float(start[i]) for i in range(3))
+        length = math.sqrt(dx * dx + dy * dy + dz * dz)
+        if length < 1e-12 : check = "重合点 -> 默认 (0, 0)"
+        else :
+            target = [dx / length, dy / length, dz / length]
+            error = max(abs(direction[i] - target[i]) for i in range(3))
+            check = "一致" if error < 1e-5 else "偏差 %.6f" % error
+
+        print("%-14s %-16s %-18s %9.3f %9.3f  %-24s %s" % (
+            name, str(start), str(end), ry, rx, str(direction), check))
 
 
 

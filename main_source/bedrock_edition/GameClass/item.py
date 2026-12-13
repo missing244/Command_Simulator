@@ -26,14 +26,11 @@ if "ItemComponent" :
 
         def __init__(self, item:"ItemStack"):
             super().__init__(item)
-            self.Damage = np.int32(0)
-            self.Unbreakable:bool = False
+            self.Damage = 0
 
         def __eq__(self, other) :
             if not isinstance(other, self.__class__) : return False
-            test1 = self.Damage == other.Damage
-            test2 = self.Unbreakable == other.Unbreakable
-            return test1 and test2
+            return self.Damage == other.Damage
 
         @property
         def MaxDurability(self) :
@@ -46,15 +43,12 @@ if "ItemComponent" :
         def from_nbt(self, nbt_obj) :
             tags:nbt.TAG_Compound = nbt_obj.get("tag", nbt.TAG_Compound())
             damage = tags.get("Damage")
-            if isinstance(damage, nbt.TAG_Short) : self.Damage = np.int16(damage.value)
-            unbreakable = tags.get("Unbreakable")
-            if isinstance(unbreakable, nbt.TAG_Byte) : self.Unbreakable = bool(unbreakable.value)
+            if isinstance(damage, nbt.TAG_Int) : self.Damage = damage.value
             return self
 
         def to_nbt(self, nbt_obj):
             if "tag" not in nbt_obj : nbt_obj["tag"] = nbt.TAG_Compound()
-            nbt_obj["tag"]["Damage"] = nbt.TAG_Short(self.Damage.value)
-            nbt_obj["tag"]["Unbreakable"] = nbt.TAG_Byte(self.Unbreakable)
+            nbt_obj["tag"]["Damage"] = nbt.TAG_Int(self.Damage)
 
     class ItemEnchantableComponent(ItemComponent) :
 
@@ -72,13 +66,28 @@ if "ItemComponent" :
         def from_nbt(self, nbt_obj) :
             tags:nbt.TAG_Compound = nbt_obj.get("tag", nbt.TAG_Compound())
             ench = tags.get("ench")
-            if isinstance(ench, nbt.TAG_Compound) :
-                for k, v in ench.items() : self.__Ench[k] = v.value if isinstance(v, nbt.TAG_Short) else 0
+            if isinstance(ench, nbt.TAG_List) :
+                self.__Ench.clear()
+                for enchant in ench :
+                    if not isinstance(enchant, nbt.TAG_Compound) : continue
+                    enchant_id = enchant.get("id")
+                    enchant_level = enchant.get("lvl")
+                    if not isinstance(enchant_id, nbt.TAG_Short) : continue
+                    if not isinstance(enchant_level, nbt.TAG_Short) : continue
+                    try : name = MCBELab.EnchantID[enchant_id.value]
+                    except (IndexError, TypeError) : continue
+                    self.__Ench[name] = enchant_level.value
             return self
-                
+
         def to_nbt(self, nbt_obj) :
             if "tag" not in nbt_obj : nbt_obj["tag"] = nbt.TAG_Compound()
-            nbt_obj["tag"]["ench"] = nbt.TAG_Compound({k:nbt.TAG_Short(v) for k, v in self.__Ench.items()})
+            ench_list = nbt.TAG_List([], type=nbt.TAG_Compound)
+            for k, v in self.__Ench.items() :
+                enchant = nbt.TAG_Compound()
+                enchant["id"] = nbt.TAG_Short( MCBELab.EnchantID.index(k) )
+                enchant["lvl"] = nbt.TAG_Short(v)
+                ench_list.append(enchant)
+            nbt_obj["tag"]["ench"] = ench_list
 
         def can_add_enchantment(self, enchant_id:str, lvl:int) :
             ItemDef = self.Item.context.GameSource.ITEM.get(self.Item.Identifier, {})
@@ -115,6 +124,7 @@ if "ItemComponent" :
 class ItemStack :
 
     context:MinecraftSimulator = None
+    lock_mode = ['none', 'inventory', 'slot']
 
     def __repr__(self) -> str:
         return "<Item %s, %s>" % (self.Identifier, self.Count)
@@ -124,11 +134,13 @@ class ItemStack :
 
     def __init__(self, id:str, amount:int=1, damage:int=0) :
         from .block import BlockPermutation
+        id = MCBELab.UpgradeBlock(*MCBELab.TransforBlock(id, damage))[0]
         id = MCBELab.UpgradeItem(id)
-        self.Identifier = id if id.startswith("minecraft:") else f"minecraft:{id}"
+        self.Identifier = id if ":" in id else f"minecraft:{id}"
         self.Count = np.int8(amount)
         self.Damage = np.int16(damage)
         self.KeepOnDeath:bool = False
+        self.Unbreakable:bool = False
         self.LockMode:Literal["none", "inventory", "slot"] = "none"
         self.CanDestroy:List[str] = []
         self.CanPlaceOn:List[str] = []
@@ -228,11 +240,13 @@ class ItemStack :
         root["Name"] = nbt.TAG_String(self.Identifier)
         root["Count"] = nbt.TAG_Byte(self.Count.value)
         root["Damage"] = nbt.TAG_Short(self.Damage.value)
-        root["KeepOnDeath"] = nbt.TAG_Byte(self.KeepOnDeath)
-        root["LockMode"] = nbt.TAG_String(self.LockMode)
+        root["Unbreakable"] = nbt.TAG_Byte(self.Unbreakable)
         root["tag"] = nbt.TAG_Compound()
         if self.BlockPermutation is not None : 
-            root["BlockPermutation"] = self.BlockPermutation.serialization()
+            root["Block"] = self.BlockPermutation.serialization()
+
+        root["tag"]["minecraft:keep_on_death"] = nbt.TAG_Byte(self.KeepOnDeath)
+        root["tag"]["minecraft:item_lock"] = nbt.TAG_Byte(self.lock_mode.index(self.LockMode))
         
         destroy_list = nbt.TAG_List([], type=nbt.TAG_String)
         for block_id in self.CanDestroy: destroy_list.append(nbt.TAG_String(block_id))
@@ -253,12 +267,15 @@ class ItemStack :
         self = cls(nbt_obj["Name"].value)
         self.Count = np.int8(nbt_obj.get("Count", nbt.TAG_Byte(1)).value)
         self.Damage = np.int16(nbt_obj.get("Damage", nbt.TAG_Byte(0)).value)
-        self.KeepOnDeath = bool(nbt_obj.get("KeepOnDeath", nbt.TAG_Byte(0)).value)
-        self.LockMode = nbt_obj.get("LockMode", nbt.TAG_String("none")).value
         self.CanDestroy = [v.value for v in nbt_obj.get("CanDestroy", []) if isinstance(v.value, str)]
         self.CanPlaceOn = [v.value for v in nbt_obj.get("CanPlaceOn", []) if isinstance(v.value, str)]
-        self.BlockPermutation = Permutation.deserialization(nbt_obj.get("BlockPermutation", {}))
-        if self.LockMode not in {"none", "inventory", "slot"} : self.LockMode = "none"
+        self.BlockPermutation = Permutation.deserialization(nbt_obj.get("Block", {}))
+        self.Unbreakable = bool(nbt_obj.get("Unbreakable", nbt.TAG_Byte(0)).value)
+
+        self.KeepOnDeath = bool(nbt_obj.get("tag", nbt.TAG_Compound()).\
+            get("minecraft:keep_on_death", nbt.TAG_Byte(0)).value)
+        self.LockMode = self.lock_mode[nbt_obj.get("tag", nbt.TAG_Compound()).\
+            get("minecraft:item_lock", nbt.TAG_Byte(0)).value]
 
         for _comp in self.get_components() : _comp.from_nbt(nbt_obj)
 

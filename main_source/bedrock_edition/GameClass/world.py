@@ -1,17 +1,9 @@
-from typing import List, Dict, Union, Literal, Any, TypedDict, Generator
+from typing import List, Dict, Union, Literal, Any, TypedDict, Generator, Optional, Callable
 from . import nbt, MinecraftSimulator
-from pathlib import Path
 from .. import Constants, python_numpy as np
-import random, copy, hashlib, os, json, traceback
+import random, hashlib, json, traceback
 
 if "TypeDefine" :
-    
-    class Area(TypedDict) :
-        AreaType: Literal["square", "circle"]
-        Dimension: Constants.DimensionID
-        Preload: bool
-        StartPos: List[int]
-        EndPos: List[int]
 
     class Music(TypedDict) :
         name: str
@@ -39,7 +31,7 @@ class GameRuleManager :
         self.falldamage = True
         self.firedamage = True
         self.freezedamage = True
-        self.keepinventory = True
+        self.keepinventory = False
         self.mobgriefing = True
         self.naturalregeneration = True
         self.pvp = True
@@ -91,83 +83,6 @@ class GameRuleManager :
             self.__setattr__(gamerule, data[gamerule])
         return self
 
-class TickingAreaManager :
-    """管理常加载区块"""
-
-    def __init__(self) :
-        self.__area:Dict[str, Area] = {}
-
-    def __iter__(self) : 
-        return iter(self.__area.items())
-
-    @property
-    def AreaCount(self) :
-        return len(self.__area)
-
-    @property
-    def MaxAreaCount(self) :
-        return 10
-
-
-    def create_square(self, identifier:str, dimension:Constants.DimensionID,
-        start_pos:List[int], end_pos:List[int], preload:bool=False) :
-        if not self.has_capacity() : return False
-        if len(start_pos) < 3 : raise ValueError("起始坐标参数不足(%s)" % start_pos)
-        if len(end_pos) < 3 : raise ValueError("结束坐标参数不足(%s)" % end_pos)
-        start_pos = [start_pos[0]//16, start_pos[2]//16]
-        end_pos = [end_pos[0]//16, end_pos[2]//16]
-        self.__area[identifier] = {"AreaType":"square", "Dimension":dimension,
-            "StartPos":start_pos, "EndPos":end_pos, "Preload":preload}
-
-    def create_circle(self, identifier:str, dimension:Constants.DimensionID,
-        start_pos:List[int], radius:int, preload:bool=False) :
-        if not self.has_capacity() : return False
-        if not 1 <= radius <= 4 : raise ValueError("半径参数不合法(%s)" % radius)
-        start = [(start_pos[0] // 16) - radius, (start_pos[2] // 16) - radius]
-        end = [(start_pos[0] // 16) + 1 + radius, (start_pos[2] // 16) + 1 + radius]
-        self.__area[identifier] = {"AreaType":"circle", "Dimension":dimension,
-            "StartPos":start, "EndPos":end, "Preload":preload}
-    
-    def has_tickingarea(self, identifier:str) -> bool :
-        return identifier in self.__area
-
-    def has_capacity(self) -> bool :
-        return self.AreaCount < self.MaxAreaCount
-
-    def remove_all(self) -> None :
-        self.__area.clear()
-
-    def remove_tickingarea(self, identifier:str) -> bool :
-        if not self.has_tickingarea(identifier) : return False
-        del self.__area[identifier]
-        return True
-
-
-    def serialization(self) -> Dict[str, Area] :
-        return copy.deepcopy(self.__area)
-
-    @classmethod
-    def deserialization(cls, data:Dict[str, Area]) -> "TickingAreaManager" :
-        self = cls()
-        for identifier, area_data in data.items() :
-            Area = {"AreaType":None, "Dimension":None, "StartPos":None, "EndPos":None, "Preload":False}
-            if area_data.get("AreaType") not in {"square", "circle"} : continue
-            if not isinstance(area_data.get("Dimension"), str) : continue
-            if not isinstance(area_data.get("StartPos"), list) : continue
-            if len(area_data.get("StartPos")) < 2 : continue
-            if not all(isinstance(i, int) for i in area_data.get("StartPos")[0:2]) : continue
-            if not isinstance(area_data.get("EndPos"), list) : continue
-            if len(area_data.get("EndPos")) < 2 : continue
-            if not all(isinstance(i, int) for i in area_data.get("EndPos")[0:2]) : continue
-
-            Area["AreaType"] = area_data.get("AreaType")
-            Area["Dimension"] = area_data.get("Dimension")
-            Area["StartPos"] = area_data.get("StartPos")[0:2]
-            Area["EndPos"] = area_data.get("EndPos")[0:2]
-            Area["Preload"] = area_data.get("Preload", False)
-            self.__area[identifier] = Area
-        return self
-
 class ScoreboardIdentity :
     """计分板追踪对象数据"""
     TypeEntity = 1
@@ -179,7 +94,7 @@ class ScoreboardIdentity :
         self.IdentityType = type
         if isinstance(id, str) : 
             full = int.from_bytes(hashlib.md5(id.encode()).digest(), 'big')
-            id = full & 0xffffffffffffffff
+            id = full & 0xfffffffffffffff
         self.Identifier = id
 
     def __setattr__(self, name, value) :
@@ -210,7 +125,8 @@ class ScoreboardObjective :
         super().__setattr__(name, value)
     
     def __getattribute__(self, name:str) :
-        if name != "IsValid" and not super().__getattribute__("IsValid") : 
+        if name not in {"IsValid", "__class__", "__dict__", "__setattr__"} and \
+            not super().__getattribute__("IsValid") : 
             raise AttributeError(f"can not read LifeEnd object")
         return super().__getattribute__(name)
 
@@ -241,7 +157,7 @@ class ScoreboardObjective :
 class ScoreboardManager :
     """计分板管理"""
 
-    DisplaySlot = ("list", "sidebar", "below_name")
+    DisplaySlot = ("list", "sidebar", "belowname")
 
     def __init__(self) :
         self.__DisplayList = None
@@ -276,23 +192,26 @@ class ScoreboardManager :
         return True
 
     def modify_display_slot(self, slot_name:str, id:Union[ScoreboardObjective, str]=None) -> bool :
-        if id not in self : return False
+        if slot_name not in self.DisplaySlot : return False
+        if id is not None and id not in self : return False
+        if isinstance(id, nbt.TAG_String) : id = id.value
         if isinstance(id, ScoreboardObjective) : id = id.Identifier
 
         if slot_name == "list" : self.__DisplayList = id
         elif slot_name == "sidebar" : self.__DisplaySidebar = id
-        elif slot_name == "below_name" : self.__DisplayBelowname = id
+        elif slot_name == "belowname" : self.__DisplayBelowname = id
         return True
 
 
     def register_identity(self, participant:Any) :
         from .entity import Entity, Player
         if isinstance(participant, Player) :
-            return ScoreboardIdentity(participant.UniqueID, ScoreboardIdentity.TypePlayer, participant.NameTag)
+            return ScoreboardIdentity(participant.UniqueID, ScoreboardIdentity.TypePlayer, participant.CustomName)
         elif isinstance(participant, Entity) :
             return ScoreboardIdentity(participant.UniqueID, ScoreboardIdentity.TypeEntity)
         elif isinstance(participant, str) :
             return ScoreboardIdentity(participant, ScoreboardIdentity.TypeFakePlayer)
+        else : raise TypeError("participant 传入了无法解析的参数")
 
     def get_all_participants(self) -> Generator[ScoreboardIdentity, None, None] :
         contains = set()
@@ -377,7 +296,9 @@ class ScoreboardManager :
                     objective.set_score(identity, np.int32(score_val))
 
         DisplayObjective = data.get("DisplayObjective", {})
-        for i in cls.DisplaySlot : manager.modify_display_slot(i, DisplayObjective.get(i))
+        for i in cls.DisplaySlot : 
+            _value = DisplayObjective.get(i)
+            if isinstance(_value, nbt.TAG_String) : manager.modify_display_slot(i, _value.value)
 
         return manager
 
@@ -409,7 +330,6 @@ class World :
 
         self.GameRule = GameRuleManager()
         self.Scoreboard = ScoreboardManager()
-        self.TickingArea = TickingAreaManager()
 
         self.Music:List[Music] = []
 
@@ -443,7 +363,8 @@ class World :
         # 主 JSON 文件（包含 World 自身、Time、GameRule、TickingArea）
         main_data = {
             "Seed": self.Seed,
-            "OpenCount": self.OpenCount,
+            "OpenCount": self.OpenCount, 
+            "CurrentTick": self.CurrentTick.value,
             "Difficulty": self.Difficulty,
             "DefaultGamemode": self.DefaultGamemode,
             "SimulatorDistance": self.SimulatorDistance,
@@ -451,8 +372,7 @@ class World :
             "WeatherType": self.WeatherType,
             "SpawnLocation": [float(v) for v in self.SpawnLocation],  # np.float32 -> float
             "MobEvents": self.MobEvents,
-            "GameRule": self.GameRule.serialization(),
-            "TickingArea": self.TickingArea.serialization()
+            "GameRule": self.GameRule.serialization()
         }
         main_file = root_path / "world.json"
         with open(main_file, 'w', encoding='utf-8') as f: json.dump(main_data, f, ensure_ascii=False)
@@ -477,6 +397,7 @@ class World :
         else :  # 填充基本属性
             self.Seed = main_data.get("Seed", random.randint(1, 2**55-1))
             self.OpenCount = main_data.get("OpenCount", 0) + 1
+            self.CurrentTick = np.int32(main_data.get("CurrentTick", 0))
             self.Difficulty = main_data.get("Difficulty", 1)
             self.DefaultGamemode = main_data.get("DefaultGamemode", 0)
             self.SimulatorDistance = main_data.get("SimulatorDistance", 4)
@@ -499,7 +420,6 @@ class World :
 
             # 反序列化各管理器
             self.GameRule = GameRuleManager.deserialization( main_data.get("GameRule", {}) )
-            self.TickingArea = TickingAreaManager.deserialization( main_data.get("TickingArea", {}) )
 
         # 加载计分板（NBT 文件）
         scoreboard_file = root_path / "scoreboard.nbt"

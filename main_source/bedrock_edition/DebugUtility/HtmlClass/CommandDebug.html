@@ -1,0 +1,701 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=0.825,viewport-fit=cover">
+<meta name="theme-color" content="#0e1116">
+<title>命令运行反馈</title>
+<style>
+  :root{
+    --bg:#0e1116; --card:#161b22; --card2:#1b2129; --border:#2b323b;
+    --fg:#e6edf3; --muted:#8b949e; --red:#f85149; --amber:#d29922; --green:#3fb950;
+    --blue:#58a6ff; --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%}
+  body{margin:0;background:var(--bg);color:var(--fg);
+       font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+       -webkit-text-size-adjust:100%}
+  .wrap{max-width:1000px;margin:0 auto;padding:10px 12px calc(24px + env(safe-area-inset-bottom))}
+
+  header{position:sticky;top:0;z-index:5;background:var(--bg);padding:6px 0;
+         border-bottom:1px solid var(--border)}
+  h1{font-size:15px;margin:0 0 4px;display:flex;align-items:baseline;gap:8px}
+  h1 .badge{font-size:12px;font-weight:400;color:var(--muted)}
+  .stats{display:flex;gap:12px;flex-wrap:wrap;font-size:12px;color:var(--muted)}
+  .stats b{color:var(--fg);font-weight:600}
+  .stats .bad b{color:var(--red)}
+
+  .toolbar{display:flex;gap:8px;align-items:center;margin-top:6px;flex-wrap:wrap}
+  input,button,select{font:inherit;color:var(--fg);background:var(--card);
+        border:1px solid var(--border);border-radius:8px;padding:6px 10px;min-height:36px}
+  input[type="search"]{flex:1 1 180px;min-width:130px}
+  input::placeholder{color:var(--muted)}
+  button{cursor:pointer}
+  button:active{background:var(--card2)}
+  .tool{flex:0 0 auto;font-size:12.5px;padding:6px 10px;min-height:36px;color:var(--muted)}
+
+  /* 只看失败：和输入框同尺寸的开关 chip，勾选框自绘 */
+  label.chk{display:flex;align-items:center;gap:7px;font-size:13px;color:var(--muted);
+            min-height:36px;padding:0 10px;border:1px solid var(--border);border-radius:8px;
+            background:var(--card);user-select:none;cursor:pointer;white-space:nowrap}
+  label.chk input{-webkit-appearance:none;appearance:none;flex:0 0 auto;
+            width:18px;height:18px;min-height:0;margin:0;padding:0;
+            border:1px solid #3a4350;border-radius:4px;background:#0d1117;
+            display:inline-block;vertical-align:middle}
+  label.chk input:checked{border-color:var(--blue);
+            background:var(--blue) url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3.5 8.5l3 3 6-6' fill='none' stroke='%23fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center/12px no-repeat}
+  label.chk:has(input:checked){color:var(--fg);border-color:#3a4350}
+  label.chk .count{font-family:var(--mono);font-size:11px;color:var(--red)}
+
+  /* 时刻条 */
+  .ticks{display:flex;gap:6px;overflow-x:auto;margin:6px 0 0;padding-bottom:2px;
+         scrollbar-width:none;-webkit-overflow-scrolling:touch}
+  .ticks::-webkit-scrollbar{display:none}
+  .tick{flex:0 0 auto;display:flex;align-items:center;gap:5px;font-family:var(--mono);
+        font-size:12px;color:var(--muted);padding:5px 10px;min-height:32px;border-radius:999px}
+  .tick.active{color:#fff;background:var(--blue);border-color:var(--blue)}
+  .tick .dot{width:6px;height:6px;border-radius:50%;background:var(--green);flex:0 0 auto}
+  .tick .dot.bad{background:var(--red)}
+  .tick.active .dot{background:#fff}
+
+  /* ── 调用树：扁平行 + 固定缩进上限，层级再深也不会变窄 ── */
+  .tree{border:1px solid var(--border);border-radius:10px;overflow:hidden;margin-top:8px;
+        background:var(--card)}
+  .row{display:flex;gap:7px;align-items:flex-start;
+       padding:7px 10px 7px calc(10px + var(--d, 0) * 13px);
+       border-bottom:1px solid var(--border)}
+  .row:last-child{border-bottom:none}
+  .row.bad{background:rgba(248,81,73,.06)}
+  .tw{flex:0 0 auto;width:22px;height:22px;min-height:0;padding:0;line-height:1;
+      font-size:11px;color:var(--muted);background:transparent;border:1px solid var(--border);
+      border-radius:6px}
+  .tw.gap{border-color:transparent;background:transparent;cursor:default}
+  .tw.open{color:var(--fg);background:var(--card2)}
+  .tag{flex:0 0 auto;font-size:10.5px;font-weight:600;padding:0 6px;border-radius:999px;
+       border:1px solid transparent;line-height:17px;margin-top:2px}
+  .tag.ok{color:var(--green);border-color:#1d3a25;background:#10201a}
+  .tag.bad{color:var(--red);border-color:#5d2b2b;background:#2a1517}
+  .main{flex:1 1 auto;min-width:0}
+  .cmd{font-family:var(--mono);font-size:12.5px;word-break:break-all;line-height:1.4;
+       max-height:calc(1.4em * 2);overflow:hidden}
+  .meta{margin-top:2px;display:flex;gap:5px;flex-wrap:wrap;font-size:10.5px;color:var(--muted);
+        font-family:var(--mono)}
+  .meta span{background:var(--card2);border:1px solid var(--border);border-radius:999px;
+             padding:0 6px;white-space:nowrap}
+  .out{margin-top:3px;font-size:11.5px;color:var(--muted);word-break:break-word;
+       line-height:1.45;white-space:pre-wrap;
+       max-height:calc(1.45em * 4);overflow:hidden}
+  .more{flex:0 0 auto;width:26px;height:26px;min-height:0;padding:0;line-height:1;
+        color:var(--muted);background:transparent;border:1px solid transparent;border-radius:6px;
+        margin-top:0}
+
+  .empty{color:var(--muted);text-align:center;padding:36px 10px;font-size:13px}
+  .empty.bad{color:var(--red)}
+
+  /* 搜索结果 */
+  .hit{display:block;width:100%;text-align:left;background:var(--card);border:1px solid var(--border);
+       border-radius:10px;margin:8px 0;padding:9px 11px;color:var(--fg)}
+  .hit .hline{display:flex;gap:8px;align-items:flex-start}
+  .hit .htick{flex:0 0 auto;font-family:var(--mono);font-size:11px;color:var(--muted)}
+  .hit .hcmd{flex:1 1 auto;min-width:0;font-family:var(--mono);font-size:12px;word-break:break-all}
+  .hit .hout{margin-top:3px;color:var(--muted);font-size:12px;word-break:break-word;
+       display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+
+  /* 详情抽屉 */
+  .sheet{position:fixed;inset:0;z-index:20;display:flex;align-items:flex-end;
+         background:rgba(0,0,0,.55)}
+  .sheet[hidden]{display:none}
+  .sheet-card{background:var(--bg);border-top-left-radius:14px;border-top-right-radius:14px;
+         width:100%;max-height:84vh;display:flex;flex-direction:column;
+         border-top:1px solid var(--border)}
+  .sheet-head{display:flex;gap:8px;align-items:center;padding:10px 12px;
+         border-bottom:1px solid var(--border)}
+  .sheet-head .t{flex:1 1 auto;min-width:0;font-family:var(--mono);font-size:12px;
+         word-break:break-all;max-height:3.2em;overflow:hidden}
+  .sheet-body{overflow:auto;padding:10px 12px calc(16px + env(safe-area-inset-bottom))}
+  .field{margin:0 0 10px}
+  .field .k{font-size:11px;color:var(--muted);margin-bottom:4px}
+  pre{margin:0;white-space:pre-wrap;word-break:break-word;font-family:var(--mono);
+      font-size:12px;background:#0d1117;border:1px solid var(--border);
+      border-radius:8px;padding:8px 10px;max-height:38vh;overflow:auto}
+  .code{font-family:var(--mono);font-size:12px;background:#0d1117;border:1px solid var(--border);
+        border-radius:8px;padding:8px 10px;word-break:break-all}
+  .chips{display:flex;gap:6px;flex-wrap:wrap}
+  .chip{font-family:var(--mono);font-size:11.5px;background:#0d1117;border:1px solid var(--border);
+        border-radius:999px;padding:1px 8px;word-break:break-all}
+  table{width:100%;border-collapse:collapse;font-size:12px;font-family:var(--mono)}
+  th,td{text-align:left;padding:4px 8px;border-bottom:1px solid var(--border);
+        vertical-align:top;word-break:break-word}
+  th{color:var(--muted);font-weight:500;white-space:nowrap}
+  .path{font-size:11.5px;color:var(--muted);font-family:var(--mono);word-break:break-all;
+        max-height:5.2em;overflow:auto}
+  .close{min-height:36px;padding:0 12px}
+
+  @media (min-width:720px){
+    .sheet{align-items:center;justify-content:center}
+    .sheet-card{max-width:680px;border-radius:14px;max-height:82vh}
+  }
+</style>
+</head>
+
+<body>
+<div class="wrap">
+  <header>
+    <h1>命令运行反馈 <span class="badge" id="badge"></span></h1>
+    <div class="stats" id="stats"></div>
+    <div class="toolbar">
+      <input id="search" type="search" placeholder="搜索命令 / 输出" enterkeyhint="search">
+      <label class="chk"><input id="onlyFailed" type="checkbox"><span>只看失败</span><span class="count" id="failCount"></span></label>
+      <button class="tool" id="expandFail">展开失败</button>
+      <button class="tool" id="collapseAll">折叠</button>
+    </div>
+    <div class="ticks" id="ticks"></div>
+  </header>
+  <main id="root"></main>
+</div>
+
+<div class="sheet" id="sheet" hidden>
+  <div class="sheet-card" role="dialog" aria-modal="true" aria-label="命令详情">
+    <div class="sheet-head">
+      <span class="t" id="sheet-title"></span>
+      <button class="close" id="sheet-close">关闭</button>
+    </div>
+    <div class="sheet-body" id="sheet-body"></div>
+  </div>
+</div>
+
+<script>
+/* =================================================================
+ * 后端注入接口
+ *
+ * const RECORDS = [
+ *   {
+ *     tick: 123,
+ *     nodes: [                       // 已展平，父节点一定排在子节点前面
+ *       { id: 0, parent: -1, success: true, command: "say hi",
+ *         output: "[循环命令方块 (1,2,3) 条件=否 朝向=y+] \n正文",
+ *         contexts: [{ executer, dimension, pos, rotation }],
+ *         affect_entities: ["#6"] },
+ *       { id: 1, parent: 0, … }      // parent 指向父节点 id，-1 表示根
+ *     ]
+ *   }
+ * ]
+ *
+ * 调用树用"扁平行 + 缩进封顶"渲染：
+ *   - 每行一个节点，子节点插在父节点后面，靠缩进体现层级；
+ *   - 缩进最多 3 级，再深就只在 meta 里显示 L183 这样的层号，
+ *     所以哪怕 200 层嵌套，行宽也不会越来越窄；
+ *   - 子节点只在父节点展开时才生成 DOM，深链按需展开。
+ * ================================================================= */
+const RECORDS = /*__DEBUG_RECORDS__*/[];
+
+const rootEl = document.getElementById("root");
+const ticksEl = document.getElementById("ticks");
+const searchEl = document.getElementById("search");
+const onlyFailedEl = document.getElementById("onlyFailed");
+const statsEl = document.getElementById("stats");
+const badgeEl = document.getElementById("badge");
+const failCountEl = document.getElementById("failCount");
+const sheetEl = document.getElementById("sheet");
+const sheetTitleEl = document.getElementById("sheet-title");
+const sheetBodyEl = document.getElementById("sheet-body");
+
+const indexCache = new WeakMap();     // record -> {childrenOf, byId, depthOf}
+const MAX_INDENT = 3;
+const state = { tickIndex: 0, keyword: "", onlyFailed: false, open: new Set() };
+
+/* ───────────────────────── 工具 ───────────────────────── */
+
+const esc = s => String(s ?? "").replace(/[&<>"']/g,
+  c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+function buildIndex(record) {
+  let index = indexCache.get(record);
+  if (index) return index;
+
+  const childrenOf = new Map();       // parentId -> [节点]
+  const byId = new Map();             // id -> 节点
+  const depthOf = new Map();          // id -> 深度（根为 0）
+
+  for (const node of record.nodes) {
+    byId.set(node.id, node);
+    depthOf.set(node.id, node.parent === -1 ? 0 : (depthOf.get(node.parent) ?? -1) + 1);
+    let list = childrenOf.get(node.parent);
+    if (!list) { list = []; childrenOf.set(node.parent, list); }
+    list.push(node);
+  }
+
+  index = { childrenOf, byId, depthOf };
+  indexCache.set(record, index);
+  return index;
+}
+
+/* 输出形如 "[循环命令方块 (1610,-63,1610) 条件=否 朝向=y+] \n正文" */
+function splitOutput(output) {
+  const text = String(output ?? "");
+  const match = /^\[([^\]]*)\]\s*\n?/.exec(text);
+  return match
+    ? { prefix: match[1], body: text.slice(match[0].length) }
+    : { prefix: "", body: text };
+}
+
+function blockInfo(prefix) {
+  if (!prefix) return null;
+  const type = /(循环|脉冲|连锁)/.exec(prefix);
+  const pos = /\((-?\d+),(-?\d+),(-?\d+)\)/.exec(prefix);
+  const cond = /条件=(是|否)/.exec(prefix);
+  const facing = /朝向=(\S+)/.exec(prefix);
+  return {
+    type: type ? type[1] : "",
+    pos: pos ? `(${pos[1]},${pos[2]},${pos[3]})` : "",
+    cond: cond ? (cond[1] === "是" ? "有条件" : "无条件") : "",
+    facing: facing ? facing[1] : ""
+  };
+}
+
+function executerLabel(executer) {
+  if (!executer) return "";
+  const player = /player:([^}]+)\}/.exec(String(executer));
+  if (player) return player[1];
+  if (executer === "CommandBlock") return "命令方块";
+  if (executer === "Server") return "服务器";
+  return String(executer);
+}
+
+function posText(pos) {
+  if (!Array.isArray(pos)) return "";
+  return "(" + pos.map(value =>
+    typeof value === "number" && !Number.isInteger(value) ? value.toFixed(1) : String(value)
+  ).join(",") + ")";
+}
+
+function nodeActor(node) {
+  const contexts = Array.isArray(node.contexts) ? node.contexts : [];
+  const last = contexts[contexts.length - 1] || {};
+  return { executer: executerLabel(last.executer), pos: last.pos ? posText(last.pos) : "" };
+}
+
+function nodeSummary(node, children) {
+  if (children && children.length) {
+    const ok = children.filter(child => child.success).length;
+    return `成功 ${ok} 次 · 失败 ${children.length - ok} 次`;
+  }
+  const body = splitOutput(node.output).body.trim();
+  if (!body) return "（无输出）";
+  return body.length > 400 ? body.slice(0, 400) + "…" : body;
+}
+
+/* 失败节点 + 它们的全部祖先（用于"只看失败"和"展开失败"） */
+function failureChain(record) {
+  const { byId } = buildIndex(record);
+  const visible = new Set();
+  for (const node of record.nodes) {
+    if (node.success) continue;
+    let current = node;
+    let guard = 0;
+    while (current && guard < 100000) {
+      visible.add(current.id);
+      current = current.parent === -1 ? null : byId.get(current.parent);
+      guard += 1;
+    }
+  }
+  return visible;
+}
+
+/* ───────────────────────── 顶部 ───────────────────────── */
+
+function summarize() {
+  let nodes = 0, failed = 0, deepest = 0;
+  for (const record of RECORDS) {
+    const { depthOf } = buildIndex(record);
+    nodes += record.nodes.length;
+    for (const node of record.nodes) {
+      if (!node.success) failed += 1;
+      const depth = depthOf.get(node.id);
+      if (depth > deepest) deepest = depth;
+    }
+  }
+  return { nodes, failed, deepest };
+}
+
+function renderHeader() {
+  const { nodes, failed, deepest } = summarize();
+  badgeEl.textContent = RECORDS.length ? `共 ${RECORDS.length} 刻` : "";
+  failCountEl.textContent = failed ? String(failed) : "";
+  statsEl.innerHTML = `
+    <span>刻数 <b>${RECORDS.length}</b></span>
+    <span>结果 <b>${nodes}</b></span>
+    <span class="${failed ? "bad" : ""}">失败 <b>${failed}</b></span>
+    <span>最大深度 <b>${deepest + 1}</b></span>`;
+
+  ticksEl.innerHTML = RECORDS.map((record, index) => {
+    const failedCount = record.nodes.filter(node => !node.success).length;
+    return `<button class="tick${index === state.tickIndex ? " active" : ""}" data-tick="${index}"
+        title="第 ${record.tick} 刻${failedCount ? `，${failedCount} 条失败` : "，全部成功"}">
+        <i class="dot${failedCount ? " bad" : ""}"></i>${record.tick}</button>`;
+  }).join("");
+}
+
+/* ───────────────────────── 调用树 ───────────────────────── */
+
+/* 把 execute 链切成子句（括号内的空格不切），用来取末尾的 if/unless 或 run */
+const EXECUTE_KEYWORDS = new Set(["as", "at", "positioned", "rotated", "facing", "in",
+  "anchored", "align", "if", "unless", "run"]);
+
+function splitExecuteClauses(text) {
+  const parts = [];
+  let current = "";
+  let depth = 0;
+  for (const ch of text) {
+    if (ch === "[") depth += 1;
+    else if (ch === "]") depth -= 1;
+    if (ch === " " && depth === 0) { if (current) parts.push(current); current = ""; continue; }
+    current += ch;
+  }
+  if (current) parts.push(current);
+
+  const clauses = [];
+  for (const part of parts) {
+    if (clauses.length === 0 || EXECUTE_KEYWORDS.has(part)) clauses.push(part);
+    else clauses[clauses.length - 1] += " " + part;
+  }
+  return clauses;
+}
+
+/* 子结果和父命令文字完全一样时（execute 展开出来的每次迭代），
+   只显示末端的条件 / 子命令，避免整串重复；父行仍然显示完整命令。 */
+function childCommand(node, parent) {
+  if (!parent || parent.command !== node.command) return node.command || "";
+  const text = String(node.command || "");
+  if (!/^execute\b/.test(text)) return text;
+  const clauses = splitExecuteClauses(text);
+  if (clauses.length <= 2) return text;
+
+  const last = clauses[clauses.length - 1];
+  if (/^(if|unless)\b/.test(last)) return last;
+  const run = clauses.find(clause => clause === "run" || clause.startsWith("run "));
+  return run || last;
+}
+
+function renderRow(node, depth, children, open, parent) {
+  const { prefix } = splitOutput(node.output);
+  const info = blockInfo(prefix);
+  const actor = nodeActor(node);
+
+  const meta = [`L${depth + 1}`];
+  if (info && info.type) meta.push(info.type);
+  if (info && info.pos) meta.push(info.pos);
+  if (info && info.cond) meta.push(info.cond);
+  if (actor.executer) meta.push(actor.executer);
+
+  const indent = Math.min(depth, MAX_INDENT);
+  return `
+  <div class="row${node.success ? "" : " bad"}" style="--d:${indent}" data-id="${node.id}">
+    ${children.length
+      ? `<button class="tw${open ? " open" : ""}" data-toggle="${node.id}"
+           aria-label="${open ? "折叠" : "展开"}">${open ? "▾" : "▸"}</button>`
+      : `<span class="tw gap"></span>`}
+    <span class="tag ${node.success ? "ok" : "bad"}">${node.success ? "成功" : "失败"}</span>
+    <div class="main">
+      <div class="cmd" title="${esc(node.command || "")}">${esc(childCommand(node, parent) || "(空命令)")}</div>
+      <div class="meta">${meta.map(item => `<span>${esc(item)}</span>`).join("")}</div>
+      <div class="out">${esc(nodeSummary(node, children))}</div>
+    </div>
+    <button class="more" data-detail="${node.id}" aria-label="详情">›</button>
+  </div>`;
+}
+
+function renderTree() {
+  const record = RECORDS[state.tickIndex];
+  if (!record) {
+    rootEl.innerHTML = `<p class="empty">没有测试记录</p>`;
+    return;
+  }
+
+  const { childrenOf } = buildIndex(record);
+  const visible = state.onlyFailed ? failureChain(record) : null;
+  const rows = [];
+  const stack = [];
+  const roots = childrenOf.get(-1) || [];
+  for (let index = roots.length - 1; index >= 0; index -= 1) {
+    stack.push({ node: roots[index], depth: 0, parent: null });
+  }
+
+  while (stack.length) {
+    const { node, depth, parent } = stack.pop();
+    if (visible && !visible.has(node.id)) continue;
+
+    const children = childrenOf.get(node.id) || [];
+    /* 只看失败时整条失败链自动展开；平时按用户的展开状态 */
+    const open = visible ? children.length > 0 : state.open.has(node.id);
+    rows.push(renderRow(node, depth, children, open, parent));
+
+    if (open) {
+      for (let index = children.length - 1; index >= 0; index -= 1) {
+        stack.push({ node: children[index], depth: depth + 1, parent: node });
+      }
+    }
+  }
+
+  if (!rows.length) {
+    rootEl.innerHTML = `<p class="empty${state.onlyFailed ? " bad" : ""}">没有${
+      state.onlyFailed ? "失败" : "记录"}</p>`;
+    return;
+  }
+
+  rootEl.innerHTML = `<div class="tree">${rows.join("")}</div>`;
+}
+
+/* ───────────────────────── 搜索 ───────────────────────── */
+
+function renderSearch() {
+  const keyword = state.keyword;
+  const hits = [];
+  const limit = 300;
+
+  RECORDS.forEach((record, tickIndex) => {
+    for (const node of record.nodes) {
+      if (state.onlyFailed && node.success) continue;
+      const haystack = (String(node.command || "") + "\n" + String(node.output || "")).toLowerCase();
+      if (!haystack.includes(keyword)) continue;
+      hits.push({ record, tickIndex, node });
+      if (hits.length >= limit) return;
+    }
+  });
+
+  if (!hits.length) {
+    rootEl.innerHTML = `<p class="empty">没有匹配的记录</p>`;
+    return;
+  }
+
+  rootEl.innerHTML = hits.map(hit => {
+    const { record, tickIndex, node } = hit;
+    const children = buildIndex(record).childrenOf.get(node.id) || [];
+    return `
+    <button class="hit" data-hit="${tickIndex}:${node.id}">
+      <span class="hline">
+        <span class="tag ${node.success ? "ok" : "bad"}">${node.success ? "成功" : "失败"}</span>
+        <span class="htick">第 ${record.tick} 刻 · L${buildIndex(record).depthOf.get(node.id) + 1}</span>
+      </span>
+      <div class="hcmd">${esc(node.command || "(空命令)")}</div>
+      <div class="hout">${esc(nodeSummary(node, children))}</div>
+    </button>`;
+  }).join("") + (hits.length >= limit ? `<p class="empty">只显示前 ${limit} 条</p>` : "");
+}
+
+/* ───────────────────────── 详情抽屉 ───────────────────────── */
+
+function openSheet(tickIndex, nodeId) {
+  const record = RECORDS[tickIndex];
+  if (!record) return;
+  const { byId, childrenOf, depthOf } = buildIndex(record);
+  const node = byId.get(nodeId);
+  if (!node) return;
+
+  const { prefix, body } = splitOutput(node.output);
+  const info = blockInfo(prefix);
+  const contexts = Array.isArray(node.contexts) ? node.contexts : [];
+  const affected = Array.isArray(node.affect_entities) ? node.affect_entities : [];
+  const children = childrenOf.get(node.id) || [];
+
+  /* 祖先路径（不递归回溯到根） */
+  const chain = [];
+  let current = node;
+  while (current && chain.length < 2000) {
+    chain.unshift(current);
+    current = current.parent === -1 ? null : byId.get(current.parent);
+  }
+
+  sheetTitleEl.textContent = node.command || "(空命令)";
+
+  const meta = [`L${depthOf.get(node.id) + 1}`];
+  if (info && info.type) meta.push(info.type + "方块");
+  if (info && info.pos) meta.push(info.pos);
+  if (info && info.cond) meta.push(info.cond);
+  if (info && info.facing) meta.push("朝向 " + info.facing);
+  if (children.length) meta.push(`子 ${children.length}`);
+
+  const rows = contexts.map(context => `
+    <tr>
+      <td>${esc(executerLabel(context.executer) || context.executer)}</td>
+      <td>${esc(context.dimension)}</td>
+      <td>${esc(posText(context.pos))}</td>
+      <td>${esc(posText(context.rotation))}</td>
+    </tr>`).join("");
+
+  sheetBodyEl.innerHTML = `
+    <div class="field">
+      <span class="tag ${node.success ? "ok" : "bad"}">${node.success ? "成功" : "失败"}</span>
+      <span class="meta">${meta.map(item => `<span>${esc(item)}</span>`).join("")}</span>
+    </div>
+    ${chain.length > 1 ? `<div class="field">
+      <div class="k">调用路径（${chain.length - 1} 层）</div>
+      <div class="path">${esc(chain.slice(0, -1).map(item => item.command).join(" › "))}</div>
+    </div>` : ""}
+    <div class="field">
+      <div class="k">命令</div>
+      <div class="code">${esc(node.command || "(空命令)")}</div>
+    </div>
+    <div class="field">
+      <div class="k">输出</div>
+      <pre>${esc(body || "(无输出)")}</pre>
+    </div>
+    ${affected.length ? `<div class="field">
+      <div class="k">影响实体（${affected.length}）</div>
+      <div class="chips">${affected.map(item => `<span class="chip">${esc(item)}</span>`).join("")}</div>
+    </div>` : ""}
+    ${contexts.length ? `<div class="field">
+      <div class="k">执行上下文链（${contexts.length}）</div>
+      <table>
+        <thead><tr><th>执行者</th><th>维度</th><th>坐标</th><th>朝向</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table>
+    </div>` : ""}
+    <div class="field">
+      <div class="actions">
+        <button class="close" data-goto="${tickIndex}:${node.id}">在树中定位</button>
+        <button class="close" data-copy="${esc(node.command || "")}">复制命令</button>
+      </div>
+    </div>`;
+
+  sheetEl.hidden = false;
+}
+
+function closeSheet() {
+  sheetEl.hidden = true;
+  sheetBodyEl.innerHTML = "";
+}
+
+/* 展开到某个节点：把它的祖先逐层打开，然后滚动到它 */
+function locate(tickIndex, nodeId) {
+  const record = RECORDS[tickIndex];
+  if (!record) return;
+  state.tickIndex = tickIndex;
+  state.keyword = "";
+  searchEl.value = "";
+  const { byId } = buildIndex(record);
+  let current = byId.get(nodeId);
+  while (current && current.parent !== -1) {
+    state.open.add(current.parent);
+    current = byId.get(current.parent);
+  }
+  state.open.add(nodeId);
+  closeSheet();
+  renderHeader();
+  render();
+  const target = rootEl.querySelector(`[data-id="${nodeId}"]`);
+  if (target) target.scrollIntoView({ block: "center" });
+}
+
+/* ───────────────────────── 渲染入口 ───────────────────────── */
+
+function render() {
+  if (state.keyword) renderSearch();
+  else renderTree();
+}
+
+function rerender() {
+  const top = window.scrollY;
+  render();
+  window.scrollTo(0, top);
+}
+
+/* ───────────────────────── 事件 ───────────────────────── */
+
+ticksEl.addEventListener("click", event => {
+  const button = event.target.closest("[data-tick]");
+  if (!button) return;
+  state.tickIndex = Number(button.dataset.tick);
+  state.open.clear();
+  renderHeader();
+  render();
+  window.scrollTo(0, 0);
+});
+
+let searchTimer = 0;
+searchEl.addEventListener("input", () => {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => {
+    state.keyword = searchEl.value.trim().toLowerCase();
+    render();
+  }, 150);
+}, { passive: true });
+
+onlyFailedEl.addEventListener("change", () => {
+  state.onlyFailed = onlyFailedEl.checked;
+  rerender();
+});
+
+document.getElementById("expandFail").addEventListener("click", () => {
+  const record = RECORDS[state.tickIndex];
+  if (!record) return;
+  const { byId, childrenOf } = buildIndex(record);
+  for (const node of record.nodes) {
+    if (node.success) continue;
+    if ((childrenOf.get(node.id) || []).length) state.open.add(node.id);
+    let current = node;
+    while (current && current.parent !== -1) {
+      state.open.add(current.parent);
+      current = byId.get(current.parent);
+    }
+  }
+  rerender();
+});
+
+document.getElementById("collapseAll").addEventListener("click", () => {
+  state.open.clear();
+  rerender();
+});
+
+rootEl.addEventListener("click", event => {
+  const toggle = event.target.closest("[data-toggle]");
+  if (toggle) {
+    const id = Number(toggle.dataset.toggle);
+    if (state.open.has(id)) state.open.delete(id);
+    else state.open.add(id);
+    rerender();
+    return;
+  }
+  const detail = event.target.closest("[data-detail]");
+  if (detail) {
+    openSheet(state.tickIndex, Number(detail.dataset.detail));
+    return;
+  }
+  const hit = event.target.closest("[data-hit]");
+  if (hit) {
+    const [tickIndex, nodeId] = hit.dataset.hit.split(":").map(Number);
+    openSheet(tickIndex, nodeId);
+  }
+});
+
+sheetEl.addEventListener("click", event => {
+  if (event.target === sheetEl) { closeSheet(); return; }
+  const goto = event.target.closest("[data-goto]");
+  if (goto) {
+    const [tickIndex, nodeId] = goto.dataset.goto.split(":").map(Number);
+    locate(tickIndex, nodeId);
+    return;
+  }
+  const copy = event.target.closest("[data-copy]");
+  if (!copy) return;
+  navigator.clipboard.writeText(copy.dataset.copy).then(() => {
+    copy.textContent = "已复制";
+    setTimeout(() => { copy.textContent = "复制命令"; }, 1200);
+  }).catch(() => { copy.textContent = "复制失败"; });
+});
+
+document.getElementById("sheet-close").addEventListener("click", closeSheet);
+document.addEventListener("keydown", event => {
+  if (event.key === "Escape") closeSheet();
+});
+
+/* ───────────────────────── 启动 ───────────────────────── */
+
+state.tickIndex = Math.max(0, RECORDS.length - 1);
+renderHeader();
+render();
+</script>
+</body>
+</html>

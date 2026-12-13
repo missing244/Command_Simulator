@@ -4,7 +4,7 @@ from . import nbt, MinecraftSimulator
 from .block import BlockPermutation, Block, BlockComponent
 from .sundries_type import iter_pos
 from .. import Constants, python_numpy as np
-import random, zlib, io, os, struct, math, array, itertools, traceback, sqlite3
+import random, zlib, io, os, copy, math, array, itertools, traceback, sqlite3, json
 
 T = TypeVar('T')
 Chunk_DB_Create = """
@@ -166,11 +166,10 @@ class UnloadedChunksError(Exception) : pass
 class IllegalPositionError(Exception) : pass
 class RegionOverlapError(Exception) : pass
 class SummonFalidError(Exception) : pass
-class ParticleDef(TypedDict) :
-    Identifier:str
-    Location:Sequence[float]
-    Duration:int
-
+class Area(TypedDict) :
+    AreaType: Literal["square", "circle"]
+    StartPos: List[int]
+    EndPos: List[int]
 
 
 class ChunkDataBase :
@@ -353,6 +352,57 @@ class BiList(Generic[T]):
     def index(self, value: T, start: int = 0, stop: int = 2**63 - 1) -> int:
         return self.__forward.index(value, start, stop)
 
+class EntitySet :
+    """
+    实体登记表：内部用 dict 做哈希索引，并保持插入顺序。
+
+    用法与 List[Entity] 一致（append / remove / discard / in / 迭代 / len / clear / copy），
+    但"判断在不在"和"删除"都是 O(1)。
+    List 里摘一个实体要逐个调用 Entity.__eq__ 比较（Python 级调用），
+    2048 个实体批量移除会退化成 O(n²)（实测 8.3s），这里靠 __hash__ 一步定位（实测 0.04s）。
+    """
+
+    def __init__(self, iterable:Iterable = ()) -> None :
+        from .entity import Entity
+        self.__data:Dict["Entity", None] = dict.fromkeys(iterable)
+
+    def __str__(self) -> str :
+        return str(list(self.__data))
+
+    def __repr__(self) -> str :
+        return f"<EntitySet Object id={id(self)}\n    entities={list(self.__data)}\n>"
+
+    def __iter__(self) :
+        return iter(self.__data)
+
+    def __reversed__(self) :
+        return reversed(self.__data)
+
+    def __len__(self) -> int :
+        return len(self.__data)
+
+    def __contains__(self, entity) -> bool :
+        return entity in self.__data
+
+    def clear(self) -> None :
+        self.__data.clear()
+
+    def copy(self) :
+        return list(self.__data)
+
+    def append(self, entity) -> None :
+        self.__data.setdefault(entity, None)
+
+    def extend(self, iterable:Iterable) -> None :
+        for entity in iterable : self.__data.setdefault(entity, None)
+
+    def discard(self, entity) -> None :
+        self.__data.pop(entity, None)
+
+    def remove(self, entity) -> None :
+        if entity not in self.__data : raise ValueError(f"object {entity} not in set.")
+        del self.__data[entity]
+
 class TimeManager :
     """管理游戏时间"""
 
@@ -394,12 +444,88 @@ class TimeManager :
 
 
     def serialization(self) :
-        Data = nbt.TAG_Compound({"CurrentTime":self.CurrentTime.value})
+        Data = nbt.TAG_Compound({"CurrentTime": nbt.TAG_Int(self.CurrentTime.value)})
         return Data
 
     def deserialization(self, data:nbt.TAG_Compound) -> "TimeManager" :
         if not isinstance(data, nbt.TAG_Compound) : return self
-        self.CurrentTime = np.int32( int( data.get("CurrentTime", 0) ))
+        self.CurrentTime = np.int32( int(data.get("CurrentTime", 0)) )
+        return self
+
+class TickingAreaManager :
+    """管理常加载区块"""
+
+    def __init__(self) :
+        self.__area:Dict[str, Area] = {}
+
+    def __iter__(self) : 
+        return iter(self.__area.items())
+
+    @property
+    def AreaCount(self) :
+        return len(self.__area)
+
+    @property
+    def MaxAreaCount(self) :
+        return 10
+
+
+    def create_square(self, identifier:str, start_pos:List[int], end_pos:List[int], preload:bool=False) -> bool :
+        if not self.has_capacity() : return False
+        if len(start_pos) < 3 : raise ValueError("起始坐标参数不足(%s)" % start_pos)
+        if len(end_pos) < 3 : raise ValueError("结束坐标参数不足(%s)" % end_pos)
+        start_pos = [start_pos[0]//16, start_pos[2]//16]
+        end_pos = [end_pos[0]//16, end_pos[2]//16]
+        self.__area[identifier] = {"AreaType":"square", "StartPos":start_pos, "EndPos":end_pos,
+            "Preload":bool(preload)}
+        return True
+
+    def create_circle(self, identifier:str, start_pos:List[int], radius:int, preload:bool=False) -> bool :
+        if not self.has_capacity() : return False
+        if not 1 <= radius <= 4 : raise ValueError("半径参数不合法(%s)" % radius)
+        start = [(start_pos[0] // 16) - radius, (start_pos[2] // 16) - radius]
+        end = [(start_pos[0] // 16) + 1 + radius, (start_pos[2] // 16) + 1 + radius]
+        self.__area[identifier] = {"AreaType":"circle", "StartPos":start, "EndPos":end,
+            "Preload":bool(preload)}
+        return True
+    
+    def has_tickingarea(self, identifier:str) -> bool :
+        return identifier in self.__area
+
+    def has_capacity(self) -> bool :
+        return self.AreaCount < self.MaxAreaCount
+
+    def remove_all(self) -> None :
+        self.__area.clear()
+
+    def remove_tickingarea(self, identifier:str) -> bool :
+        if not self.has_tickingarea(identifier) : return False
+        del self.__area[identifier]
+        return True
+
+
+    def serialization(self) -> Dict[str, Area] :
+        return copy.deepcopy(self.__area)
+
+    @classmethod
+    def deserialization(cls, data:Dict[str, Area]) -> "TickingAreaManager" :
+        self = cls()
+        for identifier, area_data in data.items() :
+            Area = {"AreaType":None, "StartPos":None, "EndPos":None, "Preload":False}
+            if area_data.get("AreaType") not in {"square", "circle"} : continue
+            if not isinstance(area_data.get("StartPos"), list) : continue
+            if len(area_data.get("StartPos")) < 2 : continue
+            if not all(isinstance(i, int) for i in area_data.get("StartPos")[0:2]) : continue
+            if not isinstance(area_data.get("EndPos"), list) : continue
+            if len(area_data.get("EndPos")) < 2 : continue
+            if not all(isinstance(i, int) for i in area_data.get("EndPos")[0:2]) : continue
+            if area_data.get("Preload", False) not in {True, False} : continue
+
+            Area["AreaType"] = area_data.get("AreaType")
+            Area["StartPos"] = area_data.get("StartPos")[0:2]
+            Area["EndPos"] = area_data.get("EndPos")[0:2]
+            Area["Preload"] = area_data.get("Preload", False)
+            self.__area[identifier] = Area
         return self
 
 
@@ -413,10 +539,9 @@ class Chunk :
 
     def __init__(self, dimension:"Dimension", empty_chunk:bool=False) :
         from .block import Block
-        from .entity import Entity
         self.__dimension = dimension
         self.BlockIndex = array.array("H")
-        self.Entities:List[Entity] = []
+        self.Entities:EntitySet = EntitySet()
         self.BlockEntities: Dict[int, Block] = {}
 
         if empty_chunk :
@@ -461,9 +586,8 @@ class Chunk :
         while nbt_bytesIO.tell() != len(nbt_bytesIO.getbuffer()) :
             try : nbt_data = nbt.read_from_nbt_file(nbt_bytesIO).get_tag()
             except : break
-            entity = Entity.deserialization(nbt_data)
+            entity = Entity.deserialization(nbt_data, self.__dimension)
             if not entity : continue
-            entity.Dimension = self.__dimension
             self.Entities.append(entity)
         
         return self
@@ -487,20 +611,18 @@ class Chunk :
 class Dimension :
 
     def __init__(self, main_thread:MinecraftSimulator, id:Constants.DimensionID) :
-        from .entity import Entity
         if id not in Constants.DIMENSION_INFO : raise ValueError(f"{id}不是有效的维度名")
-        self.DB_Path = main_thread.WorldPath / "dimension" / id
-        if main_thread.IsChallenge : self.DB_Path = ":memory:"
-        else : os.makedirs(self.DB_Path, exist_ok=True)
+        self.DB_Path = ":memory:" if main_thread.IsChallenge else main_thread.WorldPath / "dimension" / id
+        if not main_thread.IsChallenge : os.makedirs(self.DB_Path, exist_ok=True)
 
         self.Identifier = id
         self.MainThread = main_thread
         self.HeightMin = Constants.DIMENSION_INFO[id]["height"][0]
         self.HeightMax = Constants.DIMENSION_INFO[id]["height"][1]
         self.Height = (self.HeightMax - self.HeightMin)
-        self.EntityCache:List[Entity] = []
-        self.UnloadChunkEntityCache:List[Entity] = []
-        self.Particles:List[ParticleDef] = []
+        self.EntityCache:EntitySet = EntitySet()
+        self.UnloadChunkEntityCache:EntitySet = EntitySet()
+        self.TickingArea = TickingAreaManager()
         self.Permutations:BiList[BlockPermutation] = BiList()
         self.Timer = TimeManager() if Constants.DIMENSION_INFO[id]["Time"] else None
         for i in DefaultBlockPalette : self.Permutations.append(
@@ -512,6 +634,9 @@ class Dimension :
     def __setattr__(self, name, value):
         if not hasattr(self, name) : super().__setattr__(name, value)
         else : raise RuntimeError(f"不允许修改 {name} 属性")
+
+    def __str__(self):
+        return f"<Dimension {self.Identifier}>"
 
     def __get_chunk__(self, pos:Sequence[int], vector3=True) :
         if vector3 : chunk_pos = (math.floor(pos[0])//16, math.floor(pos[2])//16)
@@ -545,13 +670,8 @@ class Dimension :
 
         chunk = self.__Chunks[pos]
         self.__DataBase.save_chunk(pos, chunk, auto_save)
-        seen = set(self.EntityCache)
         for entity in chunk.Entities :
-            if entity in seen : 
-                try : 
-                    while 1 : self.EntityCache.remove(entity)
-                except : pass
-                seen.remove(entity)
+            self.EntityCache.discard(entity)
             entity.IsValid = False
         del self.__Chunks[pos]
 
@@ -560,6 +680,38 @@ class Dimension :
         if self.Identifier != "overworld" : return
         for pos in Constants.COMMAND_BLOCK_LOAD_CHUNK :
             self.__Chunks[pos] = Chunk(self, empty_chunk=True)
+
+    def __unload_all_chunk__(self) -> int :
+        """卸载维度里所有已加载区块，并释放这些区块实体在世界里的引用。
+
+        - 普通区块先写盘再卸载（不丢数据）；
+        - 命令方块常加载区块本来就是临时区块，直接丢弃，下一次 tick 会重建空区块；
+        - 区块里的实体从 chunk.Entities / EntityCache / UnloadChunkEntityCache 全部摘掉，
+          并标记 IsValid=False，保证卸载后没有残留引用。
+        """
+        # 还没落盘的实体先批量写进数据库，避免数据丢失
+        if len(self.UnloadChunkEntityCache) :
+            self.__DataBase.add_chunk_entity(*self.UnloadChunkEntityCache)
+            self.UnloadChunkEntityCache.clear()
+
+        unloaded = 0
+        for pos in list(self.__Chunks.keys()) :
+            chunk = self.__Chunks[pos]
+            is_cb_chunk = self.Identifier == "overworld" and pos in Constants.COMMAND_BLOCK_LOAD_CHUNK
+            if not is_cb_chunk : self.__DataBase.save_chunk(pos, chunk, auto_save=False)
+
+            for entity in chunk.Entities.copy() :
+                chunk.Entities.discard(entity)
+                self.EntityCache.discard(entity)
+                entity.IsValid = False
+            chunk.BlockEntities.clear()
+            del self.__Chunks[pos]
+            unloaded += 1
+
+        self.__DataBase.commit()
+        # 兜底：清掉不在任何区块里、但仍被维度引用的实体
+        self.EntityCache.clear()
+        return unloaded
 
     def __tick__(self) :
         chunk_radius = self.MainThread.MinecraftWorld.SimulatorDistance
@@ -578,24 +730,20 @@ class Dimension :
                 if (abs(chunk_pos[0] - posx) + abs(chunk_pos[1] - posz) > 
                     (chunk_radius + (0 if chunk_pos[0] == posx or chunk_pos[1] == posz else 1))) : continue
                 compute_load_chunk.add(chunk_pos)
-        #常加载区域计算
-        for _, area in self.MainThread.MinecraftWorld.TickingArea.__iter__() :
-            if area["Dimension"] != self.Identifier : continue
+        #常加载区域计算（TickingArea 是维度自己的，无需再按 Dimension 过滤）
+        for _, area in self.TickingArea.__iter__() :
             x1, x2, z1, z2 = area["StartPos"][0], area["EndPos"][0]+1, area["StartPos"][1], area["EndPos"][1]+1
             for chunk_pos in itertools.product( range(x1, x2), range(z1, z2) ) : compute_load_chunk.add(chunk_pos)
         #命令方块区域计算
         if self.Identifier == "overworld" : compute_load_chunk.update(Constants.COMMAND_BLOCK_LOAD_CHUNK)
 
+        for chunk_pos in compute_load_chunk : self.__load_chunk__(chunk_pos)
         for chunk_pos in compute_load_chunk : 
-            _chunk = self.__load_chunk__(chunk_pos)
+            _chunk = self.__Chunks[chunk_pos]
             for _entity in _chunk.Entities.copy() : _entity.__tick__()
         save_pos_list = set(self.__Chunks.keys()) - compute_load_chunk
         for chunk_pos in save_pos_list : self.__save_chunk__(chunk_pos, auto_save=False)
         self.__DataBase.commit()
-
-        for _particle in self.Particles.copy() :
-            if _particle["Duration"] <= 0 : self.Particles.remove(_particle)
-            _particle["Duration"] -= 1
 
         if self.MainThread.MinecraftWorld.GameRule.dodaylightcycle and \
             self.Timer and (not self.Timer.Paused) : self.Timer.CurrentTime += 1
@@ -713,6 +861,14 @@ class Dimension :
             if block_obj.get_components() : block_obj.Permutation = block
             else : del chunk.BlockEntities[index]
 
+        if block.name in CommandBlockID and index not in chunk.BlockEntities :
+            # 命令方块必须带方块实体（命令/NBT）才会被执行器扫描到，放置时即登记
+            block_obj = Block()
+            block_obj.Permutation = block
+            block_obj.x, block_obj.y, block_obj.z = pos[0], pos[1], pos[2]
+            block_obj.Dimension = self
+            chunk.BlockEntities[index] = block_obj
+
     def fill_blocks(self, start_pos:Sequence[int], end_pos:Sequence[int], block:BlockPermutation,
         fill_options:Literal["outline","hollow","destroy","keep","replace"]="replace", 
         replace_condition:Callable[[BlockPermutation], bool]=None) :
@@ -783,6 +939,7 @@ class Dimension :
                     _entity = self.spawn_entity("minecraft:item", _pos, (0, 0))
                     _comp1:EntityItemComponent = _entity.get_component(EntityItemComponent)
                     _comp1.ItemStack = loot_items[0]
+                    entity_list.append(_entity)
                 _comp2:BlockInventoryComponent = block_obj.get_component(BlockInventoryComponent)
                 if not block_obj.Permutation.name.endswith("_shulker_box") and _comp2 :
                     for _item in _comp2.Container.Items :
@@ -790,17 +947,18 @@ class Dimension :
                         _entity = self.spawn_entity("minecraft:item", _pos, (0, 0))
                         _comp1:EntityItemComponent = _entity.get_component(EntityItemComponent)
                         _comp1.ItemStack = _item
+                        entity_list.append(_entity)
 
             chunk_obj.BlockIndex[index] = block_index
             return 1
 
-
+        entity_list = []
         ItemStack = self.MainThread.SimulatorModule.ItemStack
         start_pos = [math.floor(i) for i in start_pos[0:3]]
         end_pos = [math.floor(i) for i in end_pos[0:3]]
         if start_pos[0] > end_pos[0] : start_pos[0], end_pos[0] = end_pos[0], start_pos[0]
         if start_pos[1] > end_pos[1] : start_pos[1], end_pos[1] = end_pos[1], start_pos[1]
-        if start_pos[2] > end_pos[2] : start_pos[0], end_pos[2] = end_pos[2], start_pos[2]
+        if start_pos[2] > end_pos[2] : start_pos[2], end_pos[2] = end_pos[2], start_pos[2]
         if not(self.HeightMin <= start_pos[1] < self.HeightMax) : raise IllegalPositionError(f"起始位置{start_pos}处于世界之外")
         if not(self.HeightMin <= end_pos[1] < self.HeightMax) : raise IllegalPositionError(f"结束位置{end_pos}处于世界之外")
         block_index = self.Permutations.append(block)
@@ -811,6 +969,7 @@ class Dimension :
         count = 0
         slove_tool = ItemStack("netherite_shovel")
         pickaxe_tool = ItemStack("netherite_pickaxe")
+        is_command_block = block.name in CommandBlockID
         func_choose = {"outline":outline_mode, "hollow":hollow_mode, "destroy":destroy_mode, 
             "keep":keep_mode, "replace":replace_mode}[fill_options]
         if callable(replace_condition) : func_choose = replace_block_mode
@@ -826,8 +985,10 @@ class Dimension :
                     block_obj = chunk_obj.BlockEntities[index]
                     if block_obj.get_components() : block_obj.Permutation = block
                     else : del chunk_obj.BlockEntities[index]
+                if is_command_block and index not in chunk_obj.BlockEntities :
+                    __get_block(chunk_obj, x, y, z, index)
 
-        return count
+        return count, entity_list
 
     def clone_blocks(self, start_pos:Sequence[int], end_pos:Sequence[int], clone_pos:Sequence[int],
         mask_mode:Literal["replace","masked","filtered"]="replace",
@@ -928,7 +1089,7 @@ class Dimension :
         entity.Rotation[1] = np.float32(rotation[1])
         entity.Dimension = self
         if spawn_event : entity.trigger_event(spawn_event)
-        comp:EntityTypeFamilyComponent = entity.get_components("minecraft:type_family")
+        comp:EntityTypeFamilyComponent = entity.get_component("minecraft:type_family")
         if comp and "monster" in comp.Family and self.MainThread.MinecraftWorld.Difficulty == 0 : 
             raise SummonFalidError(f"和平模式无法召唤怪物")
 
@@ -941,10 +1102,6 @@ class Dimension :
                 self.EntityCache.append(entity)
 
         return entity
-
-    def spawn_particle(self, id:str, pos:Sequence[int], duration:int=40) :
-        _particle:ParticleDef = {"Identifier":id, "Location":pos, "Duration":duration}
-        self.Particles.append(_particle)
 
     def teleport_entity(self, entity, pos:Sequence[int], dimension:"Dimension"=None, 
             rotation:Sequence[float]=None, check_blocks:bool=False, keep_velocity:bool=False) -> bool :
@@ -988,7 +1145,7 @@ class Dimension :
                         if cell in checked_cells : continue
                         checked_cells.add(cell)
                         if not(target.HeightMin <= cell[1] < target.HeightMax) : continue
-                        try : _block = target.get_block_permutation(cell, chunk_active=False)
+                        try : _block = target.get_block_permutation(cell)
                         except UnloadedChunksError : return False # 顶点处读不到方块 → 无法确认安全
                         if _block.name not in NO_COLLISION_BLOCKS : return False
 
@@ -1026,17 +1183,16 @@ class Dimension :
         new_chunk_pos = (math.floor(pos[0]) // 16, math.floor(pos[2]) // 16)
 
         # 旧维度：区块 / EntityCache / 未加载登记表，三处都摘干净
-        if old_chunk is not None :
-            while entity in old_chunk.Entities : old_chunk.Entities.remove(entity)
-        while entity in old_dimension.EntityCache : old_dimension.EntityCache.remove(entity)
-        while entity in old_dimension.UnloadChunkEntityCache : old_dimension.UnloadChunkEntityCache.remove(entity)
+        if old_chunk is not None : old_chunk.Entities.discard(entity)
+        old_dimension.EntityCache.discard(entity)
+        old_dimension.UnloadChunkEntityCache.discard(entity)
 
         # 目标维度也先摘一遍：跨维度时 old_dimension 与 target 不是同一个，
         # 实体可能因为之前的停放/延迟写盘残留在 target 的两个缓存里。
         # 先摘后放，才能保证不变量：在 EntityCache 的实体不会同时出现在 UnloadChunkEntityCache。
         if old_dimension is not target :
-            while entity in target.EntityCache : target.EntityCache.remove(entity)
-            while entity in target.UnloadChunkEntityCache : target.UnloadChunkEntityCache.remove(entity)
+            target.EntityCache.discard(entity)
+            target.UnloadChunkEntityCache.discard(entity)
 
         if isinstance(entity, Player) :
             entity.Dimension = target
@@ -1056,22 +1212,25 @@ class Dimension :
 
 
     def serialization(self) :
-        block_nbt = nbt.TAG_Compound()
-        block_nbt["BlockPalette"] = nbt.TAG_List([], type=nbt.TAG_Compound)
-        for i in self.Permutations : block_nbt["BlockPalette"].append(i.serialization())
-        if self.Timer : block_nbt["Clock"] = self.Timer.serialization()
+        if self.MainThread.IsChallenge : return None
 
-        if not self.MainThread.IsChallenge : 
-            _path = self.DB_Path / "DataSave.nbt"
-            nbt.write_to_nbt_file(_path, block_nbt, zip_mode="gzip")
+        data_nbt = nbt.TAG_Compound()
+        data_nbt["BlockPalette"] = nbt.TAG_List([], type=nbt.TAG_Compound)
+        for i in self.Permutations : data_nbt["BlockPalette"].append(i.serialization())
+        if self.Timer : data_nbt["Clock"] = self.Timer.serialization()
+        json1 = json.dumps(self.TickingArea.serialization(), separators=(',', ':'))
+        data_nbt["TickingArea"] = nbt.TAG_String(json1)
 
-        for i in list(self.__Chunks) : self.__save_chunk__(i)
+        _path = self.DB_Path / "DataSave.nbt"
+        nbt.write_to_nbt_file(_path, data_nbt, zip_mode="gzip")
+
+        for i in list(self.__Chunks) : self.__save_chunk__(i, auto_save=False)
         self.__DataBase.commit()
         self.__DataBase.close()
 
     def deserialization(self) :
         if self.MainThread.IsChallenge : return None
-        _path = self.DB_Path / "BlockPermutations.nbt"
+        _path = self.DB_Path / "DataSave.nbt"
         if not _path.exists() : return self
 
         try : nbt_data:nbt.TAG_Compound = nbt.read_from_nbt_file(_path, zip_mode="gzip").get_tag()
@@ -1083,6 +1242,7 @@ class Dimension :
             permutation = BlockPermutation.deserialization(i)
             self.Permutations.append(permutation)
         if self.Timer : self.Timer.deserialization(nbt_data.get("Clock", nbt.TAG_Compound()))
+        self.TickingArea.deserialization( json.loads(nbt_data.get("TickingArea", nbt.TAG_String("{}")).value) )
 
         return self
 

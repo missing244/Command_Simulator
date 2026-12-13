@@ -4,9 +4,9 @@ import zlib, zipfile, re, json, pickle, base64, random, io, time, itertools
 import os, traceback, gc, subprocess, sys, types, pathlib
 from typing import Literal, Union, Dict, Tuple, List
 
-import main_source.main_window.constant as app_constant
-import main_source.main_window.function as app_function
-import main_source.main_window.windows  as app_windows
+from . import constant as app_constant
+from . import function as app_function
+from . import windows  as app_windows
 
 import package.tk_tool as tk_tool
 import package.file_operation as FileOperation
@@ -41,7 +41,8 @@ class Announcement(tkinter.Frame) :
         tkinter.Label(self,height=1,text="         ",font=tk_tool.get_default_font(4)).pack()
         frame_m10 = tkinter.Frame(self)
         sco1 = tkinter.Scrollbar(frame_m10,orient='vertical')
-        self.Announce_InputBox = tkinter.Text(frame_m10,show=None,height=21,width=26,font=tk_tool.get_default_font(10),yscrollcommand=sco1.set)
+        self.Announce_InputBox = tkinter.Text(frame_m10,show=None,height=24,width=27,
+            font=tk_tool.get_default_font(10),yscrollcommand=sco1.set)
         self.Announce_InputBox.grid()
         self.Announce_InputBox.insert(tkinter.END,"正在获取推送....")
         self.Announce_InputBox.tag_config("text_red",foreground="red")
@@ -50,14 +51,15 @@ class Announcement(tkinter.Frame) :
         sco1.config(command=self.Announce_InputBox.yview)
         sco1.grid(row=0,column=1,sticky=tkinter.N+tkinter.S)
         frame_m10.pack()
-        tkinter.Label(self, text="         ", font=tk_tool.get_default_font(6)).pack()
 
+        tkinter.Label(self, text="         ", font=tk_tool.get_default_font(8)).pack()
         frame_m0 = tkinter.Frame(self)
-        self.jump_to_web = tkinter.Button(frame_m0, text='了解更多..', bg='purple' ,fg='white',font=tk_tool.get_default_font(11), width=10, height=1)
+        self.jump_to_web = tkinter.Button(frame_m0, text=tk_tool.platform_string('了解更多..'), 
+            bg='purple', fg='white', font=tk_tool.get_default_font(11), width=10, height=1)
         self.jump_to_web.pack(side="left")
         tkinter.Label(frame_m0,height=1,text="    ",font=tk_tool.get_default_font(6)).pack(side="left")
-        tkinter.Button(frame_m0, text='关闭本界面', bg='purple' ,fg='white',font=tk_tool.get_default_font(11), width=10, height=1,
-        command=lambda : [self.pack_forget(), main_win.create_windows()]).pack(side="left")
+        tkinter.Button(frame_m0, text=tk_tool.platform_string('关闭本界面'), bg='purple' ,fg='white',font=tk_tool.get_default_font(11), 
+            height=1, command=lambda : [self.pack_forget(), main_win.create_windows()]).pack(side="left")
         frame_m0.pack()
 
         main_win.add_can_change_hight_component([self.Announce_InputBox, c1,c2,c1,c1,frame_m0])
@@ -158,11 +160,7 @@ class Bottom_Bar_Menu(tkinter.Menu) :
 
     def exit(self) :
         aaa = tkinter.messagebox.askquestion("Question","是否退出本软件？？")
-        if aaa == "yes" : 
-            threading.Thread(target=lambda:[time.sleep(10), os._exit(0)]).start()
-            game_process = self.main_win.game_process
-            if game_process is not None : game_process.__ending__()
-            time.sleep(0.5) ; os._exit(0)
+        if aaa == "yes" : self.main_win.window_exit()
 
 class Global_Right_Click_Menu(tk_tool.tk_Menu) :
 
@@ -193,23 +191,25 @@ class Welcome_Screen(tkinter.Frame) :
         tkinter.Label(self,height=1,text="         ",font=tk_tool.get_default_font(4)).pack()
         tkinter.Button(self,text='存档处理工具',font=tk_tool.get_default_font(13),bg='#66ccff',width=18,height=1,
             command=lambda:self.main_win.set_display_frame("mcworld_reader")).pack(side="top")
-        if self.main_win.platform == "android" or app_constant.debug_testing :
-            tkinter.Label(self,height=1,text="         ",font=tk_tool.get_default_font(4)).pack()
-            tkinter.Button(self,text='复制文件命令',font=tk_tool.get_default_font(13),bg='#66ccff',width=18,height=1,
+        tkinter.Label(self,height=1,text="         ",font=tk_tool.get_default_font(4)).pack()
+        tkinter.Button(self,text='复制文件命令',font=tk_tool.get_default_font(13),bg='#66ccff',width=18,height=1,
             command=lambda:self.main_win.set_display_frame("copy_file_command")).pack(side="top")
         tkinter.Label(self,height=1,text="         ",font=tk_tool.get_default_font(4)).pack()
-        tkinter.Button(self,text='MC 命令知识',font=tk_tool.get_default_font(13),bg='#66ccff',width=18,height=1,
+        tkinter.Button(self,text='MCBE命令知识',font=tk_tool.get_default_font(13),bg='#66ccff',width=18,height=1,
             command=lambda:webbrowser.open("http://localhost:32323/minecraft")).pack(side="top")
+        tkinter.Label(self,height=1,text="         ",font=tk_tool.get_default_font(4)).pack()
+        tkinter.Button(self,text='MCBE命令题库',font=tk_tool.get_default_font(13),bg='#66ccff',width=18,height=1,
+            command=lambda:self.main_win.set_display_frame("command_qb")).pack(side="top")
         tkinter.Label(self,height=1,text="         ",font=tk_tool.get_default_font(7)).pack()
 
+        tkinter.Label(self, text="新用户一定要阅读 使用须知\n安卓用户一定要阅读 常见问题", font=tk_tool.get_default_font(10), height=2, fg="red").pack(side="bottom")
         frame_m4 = tkinter.Frame(self)
         tkinter.Button(frame_m4,text='使用须知',font=tk_tool.get_default_font(11),bg='#D369a9',width=8,height=1,
         command=lambda:webbrowser.open("http://localhost:32323/tutorial/Instructions.html")).pack(side='left')
         tkinter.Label(frame_m4, text="  ", font=tk_tool.get_default_font(11), height=1).pack(side='left')
         tkinter.Button(frame_m4,text='常见问题',font=tk_tool.get_default_font(11),bg='#D369a9',width=8,height=1,
         command=lambda:webbrowser.open("http://localhost:32323/tutorial/Question.html")).pack(side='left')
-        frame_m4.pack()
-        tkinter.Label(self, text="新用户一定要阅读 使用须知\n安卓用户一定要阅读 常见问题", font=tk_tool.get_default_font(10), height=2, fg="red").pack()
+        frame_m4.pack(side="bottom")
 
 class Copy_Char_Tool(tkinter.Frame) :
 
@@ -331,8 +331,8 @@ class Find_Minecraft_ID(tkinter.Frame) :
         frame_m10 = tkinter.Frame(self)
         sco1 = tkinter.Scrollbar(frame_m10,orient='vertical')
         sco2 = tkinter.Scrollbar(frame_m10,orient="horizontal")
-        self.search_result = tkinter.Listbox(frame_m10,font=tk_tool.get_default_font(10),selectmode=tkinter.SINGLE,
-            height=18,width=26,yscrollcommand=sco1.set,xscrollcommand=sco2.set)
+        self.search_result = tkinter.Listbox(frame_m10,font=tk_tool.get_default_font(10),
+            selectmode=tkinter.SINGLE,height=21,width=26,yscrollcommand=sco1.set,xscrollcommand=sco2.set)
         self.search_result.grid(row=0,column=0)
         sco1.config(command=self.search_result.yview)
         sco1.grid(row=0,column=1,sticky=tkinter.N+tkinter.S)
@@ -348,8 +348,8 @@ class Find_Minecraft_ID(tkinter.Frame) :
             font=tk_tool.get_default_font(10), width=28, height=1)
         self.label1.pack()
 
-        tkinter.Label(self,height=1,text="         ",font=tk_tool.get_default_font(5)).pack()
-        tkinter.Button(self,height=1,text="<<返回主界面",font=tk_tool.get_default_font(13),bg="orange",
+        tkinter.Label(self,height=1,text="         ",font=tk_tool.get_default_font(2)).pack()
+        tkinter.Button(self,height=1,text=tk_tool.platform_string("<<返回主界面"),font=tk_tool.get_default_font(13),bg="orange",
             command=lambda:self.main_win.set_display_frame("welcome_screen")).pack()
         self.search()
         self.label1.config(text = "双击项目复制，点击浅蓝色按钮设置")
@@ -429,7 +429,7 @@ class Copy_File_Command(tkinter.Frame) :
         search_result.bind("<Double-Button-1>",lambda e : self.open_file())
         frame_m10.pack()
         self.label1 = tkinter.Label(open_frame, fg='black',font=tk_tool.get_default_font(10), width=26, height=7,
-            text="双击项目打开文件\n点击文本框复制，绿色为复制成功\n\n该功能适用于安卓小窗模式\n请将mc函数或文本文件放入\nfunctionality/Command_Text\n文件夹下")
+            text="双击项目打开文件\n点击文本框复制，绿色为复制成功\n\n该功能适用于安卓小窗模式\n请将mc函数或文本文件放入\nfunctionality/[TOOL]\nCommand_Text文件夹内")
         self.label1.pack()
         tkinter.Label(open_frame,height=1,text="         ",font=tk_tool.get_default_font(5)).pack()
         tkinter.Button(open_frame,height=1,text="<<返回主界面",font=tk_tool.get_default_font(13),bg="orange",
@@ -535,7 +535,7 @@ class Copy_File_Command(tkinter.Frame) :
 
 class BE_Structure_Tool(tkinter.Frame) :
     base_path = os.path.join("functionality", "[TOOL]BE_Structure")
-    android_outside_storage = "/storage/emulated/0/Documents/Pydroid3/Command_Simulator/BE_Structure"
+    android_outside_storage = "/storage/emulated/0/Documents/Pydroid3/Command_Simulator/[TOOL]BE_Structure"
 
     def __loop__(self) :
         if self.main_win.now_display_frame != "structure_transfor" : return None
@@ -597,6 +597,10 @@ class BE_Structure_Tool(tkinter.Frame) :
         if main_win.platform == "android" :
             try : os.makedirs(self.android_outside_storage, exist_ok=True)
             except : pass
+            try : 
+                Android_Old = self.android_outside_storage.replace("[TOOL]", "")
+                if os.path.isdir(Android_Old) : os.rename(OLD_PATH, self.android_outside_storage)
+            except : pass
 
         super().__init__(main_win.window, **karg)
         self.main_win = main_win
@@ -632,7 +636,7 @@ class BE_Structure_Tool(tkinter.Frame) :
             sco1 = tkinter.Scrollbar(frame_m10,orient='vertical')
             sco2 = tkinter.Scrollbar(frame_m10,orient="horizontal")
             self.search_result = tkinter.Listbox(frame_m10,font=tk_tool.get_default_font(10),selectmode=tkinter.SINGLE,
-                height=9,width=26,yscrollcommand=sco1.set,xscrollcommand=sco2.set)
+                height=11,width=26,yscrollcommand=sco1.set,xscrollcommand=sco2.set)
             self.search_result.bind("<ButtonRelease-1>", lambda e:[
                 set_choose_index(), self.test_can_readFile(e)])
             self.search_result.grid(row=0,column=0)
@@ -1303,7 +1307,7 @@ class BE_Structure_Tool(tkinter.Frame) :
 
 class BE_World_Tool(tkinter.Frame) :
     base_path = os.path.join("functionality", "[TOOL]BE_World")
-    android_outside_storage = "/storage/emulated/0/Documents/Pydroid3/Command_Simulator/BE_World"
+    android_outside_storage = "/storage/emulated/0/Documents/Pydroid3/Command_Simulator/[TOOL]BE_World"
 
     def __loop__(self) :
         if self.main_win.now_display_frame != "mcworld_reader" : return None
@@ -1349,6 +1353,10 @@ class BE_World_Tool(tkinter.Frame) :
         os.makedirs(self.base_path, exist_ok=True)
         if main_win.platform == "android" :
             try : os.makedirs(self.android_outside_storage, exist_ok=True)
+            except : pass
+            try : 
+                Android_Old = self.android_outside_storage.replace("[TOOL]", "")
+                if os.path.isdir(Android_Old) : os.rename(OLD_PATH, self.android_outside_storage)
             except : pass
 
         super().__init__(main_win.window, **karg)
@@ -1433,7 +1441,7 @@ class BE_World_Tool(tkinter.Frame) :
             sco1 = tkinter.Scrollbar(frame_m10,orient='vertical')
             sco2 = tkinter.Scrollbar(frame_m10,orient="horizontal")
             self.search_result = tkinter.Listbox(frame_m10,font=tk_tool.get_default_font(10),selectmode=tkinter.SINGLE,
-                height=9,width=26,yscrollcommand=sco1.set,xscrollcommand=sco2.set)
+                height=15,width=26,yscrollcommand=sco1.set,xscrollcommand=sco2.set)
             self.search_result.bind("<ButtonRelease-1>", self.show_world_info)
             self.search_result.grid(row=0,column=0)
             sco1.config(command=self.search_result.yview)
@@ -1457,6 +1465,9 @@ class BE_World_Tool(tkinter.Frame) :
             tkinter.Label(SubScreen_1, text="  ", font=tk_tool.get_default_font(5), height=1).grid(row=5, column=0)
 
             frame_m4 = tkinter.Frame(MainScreen)
+            tkinter.Button(frame_m4, height=1,text=tk_tool.platform_string("<<主界面"),font=tk_tool.get_default_font(11),bg="orange",
+                command=lambda:self.main_win.set_display_frame("welcome_screen")).pack(side="left")
+            tkinter.Label(frame_m4, text="  ", font=tk_tool.get_default_font(5), height=1).pack(side="left")
             tkinter.Button(frame_m4, height=1,text=tk_tool.platform_string("解压ZIP"),font=tk_tool.get_default_font(10), bg="#9ae9d1",
                 command=Unzip_file).pack(side="left")
             tkinter.Label(frame_m4, text="  ", font=tk_tool.get_default_font(5), height=1).pack(side="left")
@@ -1498,7 +1509,7 @@ class BE_World_Tool(tkinter.Frame) :
             sco1 = tkinter.Scrollbar(frame_m10,orient='vertical')
             sco2 = tkinter.Scrollbar(frame_m10,orient="horizontal")
             self.mcs_list = tkinter.Listbox(frame_m10,font=tk_tool.get_default_font(10),selectmode=tkinter.MULTIPLE,
-                height=10,width=26,yscrollcommand=sco1.set,xscrollcommand=sco2.set)
+                height=13,width=26,yscrollcommand=sco1.set,xscrollcommand=sco2.set)
             self.mcs_list.grid(row=0,column=0)
             sco1.config(command=self.mcs_list.yview)
             sco1.grid(row=0,column=1,sticky=tkinter.N+tkinter.S)
@@ -1539,7 +1550,7 @@ class BE_World_Tool(tkinter.Frame) :
             sco1 = tkinter.Scrollbar(frame_m10,orient='vertical')
             sco2 = tkinter.Scrollbar(frame_m10,orient="horizontal")
             self.copy_mcs2world_list = tkinter.Listbox(frame_m10,font=tk_tool.get_default_font(10),selectmode=tkinter.SINGLE,
-                height=10,width=26,yscrollcommand=sco1.set,xscrollcommand=sco2.set)
+                height=13,width=26,yscrollcommand=sco1.set,xscrollcommand=sco2.set)
             self.copy_mcs2world_list.grid(row=0,column=0)
             sco1.config(command=self.copy_mcs2world_list.yview)
             sco1.grid(row=0,column=1,sticky=tkinter.N+tkinter.S)
@@ -1654,11 +1665,6 @@ class BE_World_Tool(tkinter.Frame) :
             command=CloseAndSave).pack()
         CloseWorld.pack()
 
-        SubScreen_END = tkinter.Frame(MainScreen)
-        tkinter.Label(SubScreen_END, height=1,text="         ",font=tk_tool.get_default_font(8)).pack()
-        tkinter.Button(SubScreen_END, height=1,text="<<返回主界面",font=tk_tool.get_default_font(13),bg="orange",
-            command=lambda:self.main_win.set_display_frame("welcome_screen")).pack()
-        SubScreen_END.pack()
         
         if "FeedbackScreen" :
             FeedbackScreen = tkinter.Frame(self) 
@@ -2023,7 +2029,7 @@ class Game_Ready(tkinter.Frame) :
 
         c1 = tkinter.Label(self,height=1,text="         ",font=tk_tool.get_default_font(4)) ; c1.pack()
         tkinter.Label(self,height=1,text="         ",font=tk_tool.get_default_font(4)).pack()
-        self.list_select = tkinter.Listbox(self,font=tk_tool.get_default_font(11), selectmode=tkinter.SINGLE, height=19, width=25)
+        self.list_select = tkinter.Listbox(self,font=tk_tool.get_default_font(11), selectmode=tkinter.SINGLE, height=21, width=25)
         self.list_select.bind("<Double-ButtonRelease-1>", lambda e : self.join_world())
         self.list_select.pack()
         tkinter.Label(self,height=1,text="         ",font=tk_tool.get_default_font(4)).pack()
@@ -2054,9 +2060,12 @@ class Game_Ready(tkinter.Frame) :
         self.flash_world()
 
     def join_world(self, create_data:dict=None):
+
         def display_GT() :
-            time_val = game_process.MinecraftWorld.CurrentTick.value
-            self.main_win.display_frame["game_run"].set_gametime(time_val)
+            TestTime = game_process.DebugTerminal.DebugManager.TestTime
+            CurrentTick = game_process.MinecraftWorld.CurrentTick.value
+            if TestTime > 0 : self.main_win.display_frame["game_run"].set_gametime(TestTime, True)
+            else : self.main_win.display_frame["game_run"].set_gametime(CurrentTick)
 
         if create_data is None :
             if len(self.list_select.curselection()) == 0 : return None
@@ -2222,47 +2231,67 @@ class Game_Run(tkinter.Frame) :
     def __init__(self, main_win:"app_windows.control_windows", **karg) -> None:
         super().__init__(main_win.window, **karg)
         self.main_win = main_win
+        self.display_mode:Literal["running", "cb_edit"] = "running"
 
         tkinter.Label(self,text="",fg='black',font=tk_tool.get_default_font(3),width=15,height=1).pack()
 
         frame_m9 = tkinter.Frame(self)
         self.world_gt = tkinter.Label(frame_m9, bg='green',fg='white',font=tk_tool.get_default_font(12), width=12, height=1)
-        self.focus_pos = tkinter.Label(frame_m9, text="0, 0", fg='black',font=tk_tool.get_default_font(12), width=9, height=1)
+        tkinter.Button(frame_m9, text=tk_tool.platform_string("帮助"), command=self.open_help, bg="#14ecd6",
+            fg="black", font=tk_tool.get_default_font(8)).grid(row=0, column=1)
+        self.cb_edit = tkinter.Button(frame_m9, text=tk_tool.platform_string("CB文件编辑器"), fg='black',
+            background="#6CCFFD", font=tk_tool.get_default_font(8), height=1, command=self.display_cbedit)
         self.world_gt.grid(row=0,column=0)
-        self.focus_pos.grid(row=0,column=1)
+        self.cb_edit.grid(row=0,column=2)
         frame_m9.pack()
         frame_m10 = tkinter.Frame(self)
         sco1 = tkinter.Scrollbar(frame_m10,orient='vertical')
-        self.input_box1 = tkinter.Text(frame_m10,show=None,height=22,width=28,font=tk_tool.get_default_font(10),
+        self.input_box1 = tkinter.Text(frame_m10,show=None,height=24,width=28,font=tk_tool.get_default_font(10),
             yscrollcommand=sco1.set,undo=True)
-        self.input_box1.grid()
+        # 行号栏（自动换行时按逻辑行编号，续行不重复）
+        self.line_numbers = tk_tool.tk_LineNumbers(frame_m10, self.input_box1)
+        self.line_numbers.grid(row=0, column=0, sticky=tkinter.N + tkinter.S)
+        self.input_box1.grid(row=0, column=1, sticky=tkinter.N + tkinter.S + tkinter.E + tkinter.W)
+        frame_m10.grid_columnconfigure(1, weight=1)
+        def on_text_scroll(first, last) :
+            sco1.set(first, last)
+            self.line_numbers.schedule()
+        self.input_box1.configure(yscrollcommand=on_text_scroll)
         self.input_box1.bind("<FocusIn>",lambda a : main_win.set_focus_input(a))
-        self.input_box1.bind("<ButtonRelease-1>", self.set_focus_pos, add="+")
-        self.input_box1.bind("<KeyRelease>", self.set_focus_pos, add="+")
         self.input_box1.tag_config("syntax_error", background="#ff5555")
         sco1.config(command=self.input_box1.yview)
-        sco1.grid(row=0,column=1,sticky=tkinter.N+tkinter.S)
+        sco1.grid(row=0,column=2,sticky=tkinter.N+tkinter.S)
         frame_m10.pack()
+
+        # 命令提示气泡（普通命令 / #终端命令 / end、pass）
+        from main_source.main_window import popup_suggest
+        self.command_popup = popup_suggest.Popup(self.input_box1)
+        popup_suggest.attach(self.command_popup, self.input_box1, self.get_game_version)
 
         c1 = tkinter.Label(self,text="",fg='black',font=tk_tool.get_default_font(3),width=15,height=1) ; c1.pack()
 
         frame_m4 = tkinter.Frame(self)
-        self.send_command_button = tkinter.Button(frame_m4,text="执行", bg='pink',fg='black',
-            font=tk_tool.get_default_font(11), width=5, height=1, command=self.send_command)
+        self.send_command_button = tkinter.Button(frame_m4,text=tk_tool.platform_string("执行"), bg='pink',fg='black',
+            font=tk_tool.get_default_font(11), height=1, command=self.send_command)
         self.send_command_button.pack(side='left')
         tkinter.Label(frame_m4, text="", fg='black', font=tk_tool.get_default_font(3),width=2,height=1).pack(side='left')
-        self.see_feedback_button = tkinter.Button(frame_m4,text="终端", bg='pink',fg='black',
-            font=tk_tool.get_default_font(11), width=5, height=1, command=self.display_terminal)
+        self.see_feedback_button = tkinter.Button(frame_m4,text=tk_tool.platform_string("终端"), bg='pink',fg='black',
+            font=tk_tool.get_default_font(11), height=1, command=self.display_terminal)
         self.see_feedback_button.pack(side='left')
         tkinter.Label(frame_m4, text="", fg='black', font=tk_tool.get_default_font(3),width=2,height=1).pack(side='left')
-        tkinter.Button(frame_m4, text='设置', bg='pink',font=tk_tool.get_default_font(11), width=5, height=1,
+        tkinter.Button(frame_m4, text=tk_tool.platform_string('设置'), bg='pink',font=tk_tool.get_default_font(11), height=1,
             command=self.display_setting).pack(side='left')
         tkinter.Label(frame_m4, text="", fg='black', font=tk_tool.get_default_font(3),width=2,height=1).pack(side='left')
-        tkinter.Button(frame_m4, text='退出', bg='pink',font=tk_tool.get_default_font(11), width=5, height=1,
+        tkinter.Button(frame_m4, text=tk_tool.platform_string('退出'), bg='pink',font=tk_tool.get_default_font(11), height=1,
             command=self.exit_world).pack(side='left')
         frame_m4.pack()
 
         main_win.add_can_change_hight_component([self.input_box1, c1, frame_m9, c1, frame_m4])
+
+    def get_game_version(self) :
+        """当前世界的命令版本；世界还没加载时返回 None（提示库按“全版本”处理）。"""
+        game_process = getattr(self.main_win, "game_process", None)
+        return getattr(game_process, "GameVersion", None) if game_process is not None else None
 
     def join_world(self) :
         game_process = self.main_win.game_process
@@ -2274,6 +2303,11 @@ class Game_Run(tkinter.Frame) :
     def exit_world(self) :
         game_process = self.main_win.game_process
 
+        try : self.command_popup.destroy()
+        except Exception : pass
+        try : self.main_win.display_frame["game_cb_editor"].reset()
+        except Exception : pass
+
         with open(game_process.WorldPath / "terminal.txt", "w+", encoding="utf-8") as _f :
             _f.write(self.input_box1.get("1.0", "end-1c"))
             self.input_box1.delete("1.0", "end")
@@ -2281,8 +2315,11 @@ class Game_Run(tkinter.Frame) :
         self.main_win.display_simulator_UI()
         threading.Thread(target=lambda:[time.sleep(4), gc.collect()]).start()
 
-        game_process.__ending__()
+        if game_process.IsGameRunning : game_process.IsGameRunning = False
         self.main_win.display_frame["game_ready"].flash_world()
+
+    def open_help(self) :
+        webbrowser.open_new("http://localhost:32323/tutorial/CommandDebug.html#main_4")
 
 
     def send_command(self) :
@@ -2295,24 +2332,36 @@ class Game_Run(tkinter.Frame) :
         self.display_terminal()
         self.main_win.display_frame["game_terminal"].clear_terminal()
 
-    def display_terminal(self) : 
+    def display_terminal(self) :
+        self.display_mode = "running"
         self.main_win.set_display_frame("game_terminal")
 
-    def display_setting(self) : 
+    def display_setting(self) :
+        game_process = self.main_win.game_process
+        if game_process and game_process.IsGameEnding :
+            tkinter.messagebox.showerror("Error", "模拟线程已终止, 无法进入设置")
+            return None
         self.main_win.set_display_frame("gamerunning_setting")
         self.main_win.display_frame["gamerunning_setting"].intro_frame()
+
+    def display_cbedit(self) :
+        game_process = self.main_win.game_process
+        if game_process is None : return None
+        editor = self.main_win.display_frame.get("game_cb_editor")
+        if editor is not None : editor.bind_world(game_process.WorldPath)
+        self.display_mode = "cb_edit"
+        self.main_win.set_display_frame("game_cb_editor")
+        if editor is not None : editor.show()
 
     def syntax_error_mark(self, line_no:int, start:int, end:int, clear:bool=False) :
         """在 text_widget 的指定行上标红错误区域"""
         if clear : self.input_box1.tag_remove("syntax_error", "1.0", "end")
         else : self.input_box1.tag_add("syntax_error", f"{line_no}.{start}", f"{line_no}.{end}")
 
-    def set_focus_pos(self, e) :
-        row,clo = self.input_box1.index(tkinter.INSERT).split(".")
-        self.focus_pos.config(text="%s, %s" % (row,clo))
 
-    def set_gametime(self, time:int) :
-        self.world_gt.config(text="%s刻" % time)
+    def set_gametime(self, time:int, testing:bool=False) :
+        if testing : self.world_gt.config(text="测试中: %s刻" % time)
+        else : self.world_gt.config(text="%s刻" % time)
 
 class GameRunning_Setting(tkinter.Frame):
 
@@ -2360,10 +2409,7 @@ class GameRunning_Setting(tkinter.Frame):
         frame_version.pack()
 
         # 渲染命令方块区域按钮
-        tkinter.Label(self, text="", fg='black', font=tk_tool.get_default_font(8), width=13, height=1).pack()
-        tkinter.Button(self, text="命令方块可视化注册器", font=tk_tool.get_default_font(12), width=20, 
-            command=lambda:webbrowser.open_new("http://localhost:32323/tools/CBRegisterEditor.html"), bg="#40FFEF").pack()
-        tkinter.Label(self, text="", fg='black', font=tk_tool.get_default_font(2), width=13, height=1).pack()
+        tkinter.Label(self, text="", fg='black', font=tk_tool.get_default_font(8), width=13, height=2).pack()
         tkinter.Button(self, text="渲染命令方块区域", font=tk_tool.get_default_font(12), width=20, 
             command=self.render_command_block_area, bg="#40FFEF").pack()
         tkinter.Label(self, text="（需要执行 #reload 命令后生效）", fg='gray', font=tk_tool.get_default_font(8)).pack()
@@ -2494,7 +2540,7 @@ class Game_Terminal(tkinter.Frame) :
         frame_m10 = tkinter.Frame(self)
         sco1 = tkinter.Scrollbar(frame_m10,orient='vertical')
         sco2 = tkinter.Scrollbar(frame_m10,orient="horizontal")
-        self.input_box2 = tkinter.Text(frame_m10,show=None,height=21,width=28,font=tk_tool.get_default_font(10),wrap=tkinter.NONE,
+        self.input_box2 = tkinter.Text(frame_m10,show=None,height=23,width=28,font=tk_tool.get_default_font(10),wrap=tkinter.NONE,
             yscrollcommand=sco1.set,xscrollcommand=sco2.set)
         self.input_box2.grid()
         sco1.config(command=self.input_box2.yview)
@@ -2506,16 +2552,16 @@ class Game_Terminal(tkinter.Frame) :
         c1 = tkinter.Label(self, text="", fg='black', font=tk_tool.get_default_font(3), width=2, height=1) ; c1.pack()
 
         frame_m4 = tkinter.Frame(self)
-        tkinter.Button(frame_m4,text="执行", bg='pink',fg='black',font=tk_tool.get_default_font(11), width=5, height=1, 
+        tkinter.Button(frame_m4,text=tk_tool.platform_string("执行"), bg='pink',fg='black',font=tk_tool.get_default_font(11), height=1, 
                        command=self.send_command).pack(side='left')
         tkinter.Label(frame_m4, text="", fg='black', font=tk_tool.get_default_font(3),width=2,height=1).pack(side='left')
-        tkinter.Button(frame_m4,text="命令", bg='pink',fg='black',font=tk_tool.get_default_font(11), width=5, height=1, 
+        tkinter.Button(frame_m4,text=tk_tool.platform_string("命令"), bg='pink',fg='black',font=tk_tool.get_default_font(11), height=1, 
                        command=self.display_input).pack(side='left')
         tkinter.Label(frame_m4, text="", fg='black', font=tk_tool.get_default_font(3),width=2,height=1).pack(side='left')
-        tkinter.Button(frame_m4, text='设置', bg='pink',font=tk_tool.get_default_font(11), width=5, height=1,
+        tkinter.Button(frame_m4, text=tk_tool.platform_string('设置'), bg='pink',font=tk_tool.get_default_font(11), height=1,
             command=self.display_setting).pack(side='left')
         tkinter.Label(frame_m4, text="", fg='black', font=tk_tool.get_default_font(3),width=2,height=1).pack(side='left')
-        tkinter.Button(frame_m4,text='退出',bg='pink',font=tk_tool.get_default_font(11), width=5, height=1,
+        tkinter.Button(frame_m4,text=tk_tool.platform_string('退出'),bg='pink',font=tk_tool.get_default_font(11), height=1,
                        command=self.exit_world).pack(side='left')
         frame_m4.pack()
 
@@ -2588,7 +2634,7 @@ class Choose_Expand(tkinter.Frame) :
         frame_m10 = tkinter.Frame(self)
         sco1 = tkinter.Scrollbar(frame_m10,orient='vertical')
         self.expand_select = tkinter.Listbox(frame_m10, font=tk_tool.get_default_font(12), selectmode=tkinter.SINGLE,
-            height=16, width=23, yscrollcommand=sco1.set)
+            height=19, width=23, yscrollcommand=sco1.set)
         self.expand_select.bind("<Double-ButtonRelease-1>", lambda e : self.on_expand_enable(False))
         self.expand_select.grid()
         sco1.config(command=self.expand_select.yview)
@@ -2795,14 +2841,16 @@ class Setting(tkinter.Frame) :
         super().__init__(main_win.window, **karg)
         self.main_win = main_win
 
-
         tkinter.Label(self,text="联网功能",fg='black',font=tk_tool.get_default_font(18),width=15,height=1).pack()
         frame_0 = tkinter.Frame(self)
         tkinter.Button(frame_0,text='用户登录',font=tk_tool.get_default_font(12),bg='#66ccff' ,width=9, height=1,command=
-            lambda:self.main_win.display_userdata_UI()).pack(side=tkinter.LEFT)
-        tkinter.Label(frame_0,font=('Arial',10),width=1,height=1).pack(side=tkinter.LEFT)
+            lambda:self.main_win.display_userdata_UI()).grid(row=0, column=0)
+        tkinter.Label(frame_0,font=('Arial',10),width=1,height=1).grid(row=0, column=1)
         tkinter.Button(frame_0,text='官方网站',font=tk_tool.get_default_font(12),bg='#66ccff' ,width=9, height=1,command=
-            lambda:webbrowser.open("https://commandsimulator.great-site.net")).pack(side=tkinter.LEFT)
+            lambda:webbrowser.open("https://commandsimulator.great-site.net")).grid(row=0, column=2)
+        tkinter.Label(frame_0, text="", fg='black', font=tk_tool.get_default_font(3), width=2, height=1).grid(row=1,column=0)
+        tkinter.Button(frame_0,text='获取拓展',font=tk_tool.get_default_font(12),bg='#66ccff' ,width=9, height=1,command=
+            lambda:webbrowser.open("https://commandsimulator.great-site.net/login.php")).grid(row=2, column=0)
         frame_0.pack()
 
         tkinter.Label(self, text="", fg='black', font=tk_tool.get_default_font(3), width=2, height=1).pack()
@@ -2813,7 +2861,7 @@ class Setting(tkinter.Frame) :
             command = lambda:webbrowser.open("http://localhost:32323")).grid(row=0,column=0)
         tkinter.Label(frame_0,font=tk_tool.get_default_font(10),width=1,height=1).grid(row=0,column=1)
         tkinter.Button(frame_0,text='常见问题',font=tk_tool.get_default_font(12),bg='#D369a9' ,width=9, height=1,
-            command = lambda:webbrowser.open("https://commandsimulator.great-site.net/tool/Question/")).grid(row=0,column=2)
+            command = lambda:webbrowser.open("http://localhost:32323/tutorial/Question.html")).grid(row=0,column=2)
         if main_win.platform == 'android' :
             tkinter.Label(frame_0, text="", fg='black', font=tk_tool.get_default_font(3), width=2, height=1).grid(row=1,column=0)
             tkinter.Button(frame_0,text='新手须知',font=tk_tool.get_default_font(12),bg='#D369a9' ,width=9, height=1,
@@ -2863,7 +2911,8 @@ class Login(tkinter.Frame) :
         self.main_win = main_win
         self.in_login = False
 
-        tkinter.Label(self, text="", fg='black', font=tk_tool.get_default_font(3), width=2, height=1).pack()
+        tkinter.Label(self, text="用 户 登 录", bg='#82aaff',fg='black',font=tk_tool.get_default_font(18), width=15, height=2).pack()
+        tkinter.Label(self, text="", fg='black', font=tk_tool.get_default_font(3), width=2, height=2).pack()
         tkinter.Label(self, text="请在下框输入账号", fg='black', font=tk_tool.get_default_font(12), width=28, height=1).pack()
         self.account_input_1 = tkinter.Entry(self,font=tk_tool.get_default_font(10),width=26)
         self.account_input_1.pack()
@@ -2874,16 +2923,16 @@ class Login(tkinter.Frame) :
         self.account_input_2.pack()
         self.account_input_2.bind("<FocusIn>",lambda a : main_win.set_focus_input(a))
         tkinter.Label(self, text="", fg='black', font=tk_tool.get_default_font(3), width=2, height=1).pack()
-        tkinter.Button(self,text='登      录',font=tk_tool.get_default_font(12),bg='#70db93' ,width=12, height=1,
+        tkinter.Button(self,text='登      录',font=tk_tool.get_default_font(12),bg='#70db93' ,width=14, height=1,
             command=lambda:self.user_login()).pack()
-        tkinter.Label(self, text="", fg='black', font=tk_tool.get_default_font(3), width=2, height=1).pack()
+        tkinter.Label(self, text="", fg='black', font=tk_tool.get_default_font(11), width=2, height=2).pack()
         tkinter.Label(self, text="如果你没有账号\n请点击下方按钮注册", fg='black', font=tk_tool.get_default_font(12), width=28, height=2).pack()
         tkinter.Button(self,text='用户注册',font=tk_tool.get_default_font(12),bg='#66ccff' ,width=17, height=1,
             command=lambda:webbrowser.open("https://commandsimulator.great-site.net/register.html")).pack()
         tkinter.Label(self, text="如果你忘记密码\n请点击下方按钮申领", fg='black', font=tk_tool.get_default_font(12), width=28, height=2).pack()
         tkinter.Button(self,text='重置密码',font=tk_tool.get_default_font(12),bg='#66ccff' ,width=17, height=1,
             command=lambda:webbrowser.open("https://commandsimulator.great-site.net/forgot.html")).pack()
-        tkinter.Label(self, text="", fg='black', font=tk_tool.get_default_font(3), width=2, height=1).pack()
+        tkinter.Label(self, text="", fg='black', font=tk_tool.get_default_font(11), width=2, height=2).pack()
         tkinter.Button(self,text='返      回',font=tk_tool.get_default_font(12),bg='#d19275' ,width=17, height=1,
             command=lambda:self.main_win.set_display_frame('setting_frame')).pack()
 
@@ -2893,20 +2942,17 @@ class Login(tkinter.Frame) :
     def user_send_login(self) : 
 
         def start_login() :            
-            login_info_1 = {"account":self.account_input_1.get(), "password":self.account_input_2.get()}
-            login_info_2 = base64.b64encode(json.dumps(login_info_1).encode("utf-8")).decode("utf-8")
+            account = self.account_input_1.get()
+            password = self.account_input_2.get()
 
-            if connent_API.request_url_without_error(connent_API.TEST_BAIDU_URL) is None :
+            if connent_API.url_request(connent_API.TEST_BAIDU_URL) is None :
                 msg_laber.config(text=msg_laber.cget("text") + "网络连接验证失败\n") ; return None 
 
-            response2 = connent_API.request_url_without_error(connent_API.MANUAL_LOGIN, {"userdata":login_info_2}, user_manager.save_data['cookies']["api_web_cookie"])
-            result1 = user_manager.login_account(login_info_1['account'],login_info_1['password'],response2.decode("utf-8") if response2 is not None else "")
-            if result1 : 
-                user_manager.save_data['cookies']["api_web_cookie"] = connent_API.request_headers["cookie"]
-                msg_laber.config(text=msg_laber.cget("text") + "登录成功") ; return True
+            result1 = user_manager.login_account(account, password)
+            if result1 : msg_laber.config(text=msg_laber.cget("text") + "登录成功") ; return True
             else : msg_laber.config(text=msg_laber.cget("text") + "登录失败")
 
-        if re.search(r"^[a-zA-Z0-9_-]+@[a-zA-Z0-9_-]+(\.[a-zA-Z0-9_-]+)+$",self.account_input_1.get()) is None :
+        if re.search(r"^[a-zA-Z0-9_-]+@[a-zA-Z0-9_-]+(\.[a-zA-Z0-9_-]+)+$", self.account_input_1.get()) is None :
             tkinter.messagebox.showerror("Error","用户邮箱格式不正确") ; return None
         if re.search("^[a-zA-Z0-9]+$",self.account_input_2.get()) is None  :
             tkinter.messagebox.showerror("Error","用户密码格式不正确") ; return None
@@ -2931,7 +2977,7 @@ class User_Info(tkinter.Frame) :
         self.main_win = main_win
         user_manager:app_function.user_manager = self.main_win.user_manager
 
-        tkinter.Label(self, text="用 户 信 息", bg='#82aaff',fg='black',font=tk_tool.get_default_font(18), width=15, height=1).pack()
+        tkinter.Label(self, text="用 户 信 息", bg='#82aaff',fg='black',font=tk_tool.get_default_font(18), width=15, height=2).pack()
         tkinter.Label(self, text="", fg='black', font=tk_tool.get_default_font(3), width=2, height=2).pack()
         tkinter.Label(self, text="账户", fg='black', font=tk_tool.get_default_font(12), width=22, height=1, justify="left").pack()
         self.user_info_1 = tkinter.Label(self, text="", fg='black', font=tk_tool.get_default_font(12), width=22, height=1, justify="left")
@@ -2950,11 +2996,8 @@ class User_Info(tkinter.Frame) :
         self.user_info_4.pack()
         
         tkinter.Label(self, text="", fg='black', font=tk_tool.get_default_font(3), width=2, height=2).pack()
-        tkinter.Button(self,text='获取拓展包',font=tk_tool.get_default_font(12),bg="#98ff78" ,width=17, height=1,command=
-            lambda:[webbrowser.open_new("https://commandsimulator.great-site.net/login.php")]).pack()
-        tkinter.Label(self, text="", fg='black', font=tk_tool.get_default_font(3), width=2, height=2).pack()
         tkinter.Button(self,text='登出账户',font=tk_tool.get_default_font(12),bg='#db7093' ,width=17, height=1,command=
-            lambda:[user_manager.login_out_account(),main_win.display_userdata_UI()]).pack()
+            lambda:[user_manager.login_out(), main_win.display_userdata_UI()]).pack()
         tkinter.Label(self, text="", fg='black', font=tk_tool.get_default_font(3), width=2, height=2).pack()
         tkinter.Button(self,text='返      回',font=tk_tool.get_default_font(12),bg='#d19275' ,width=17, height=1,command=
             lambda:self.main_win.set_display_frame('setting_frame')).pack()
@@ -2971,7 +3014,7 @@ class Policy(tkinter.Frame) :
         super().__init__(main_win.window, **karg)
         self.main_win = main_win
 
-        self.policy_title = tkinter.Label(self, text="",bg="#d98719",fg="white",font=tk_tool.get_default_font(12), width=21, height=1)
+        self.policy_title = tkinter.Label(self, text="", bg='#d98719',fg='white',font=tk_tool.get_default_font(18), width=15, height=1)
         self.policy_title.pack()
         frame_m10 = tkinter.Frame(self)
         sco1 = tkinter.Scrollbar(frame_m10,orient='vertical')
@@ -2980,7 +3023,8 @@ class Policy(tkinter.Frame) :
         sco1.config(command=self.input_box4.yview)
         sco1.grid(row=0,column=1,sticky=tkinter.N+tkinter.S)
         frame_m10.pack()
-        a2 = tkinter.Button(self,text='返      回', font=tk_tool.get_default_font(12), bg='#d19275', width=17, height=1,
+        tkinter.Label(self, text="", fg='black', font=tk_tool.get_default_font(4), width=2, height=1).pack()
+        a2 = tkinter.Button(self,text='返        回', font=tk_tool.get_default_font(12), bg='#d19275', width=18, height=1,
             command=lambda:self.main_win.set_display_frame('setting_frame'))
         a2.pack()
         self.notes = tkinter.Label(self,height=1,text="         ",font=tk_tool.get_default_font(13),fg="red")
@@ -2992,20 +3036,26 @@ class Policy(tkinter.Frame) :
     def set_display_content(self, mode:str) :
         a = {"use":"使用条款", "privacy":"隐私条款", "about":"关于命令模拟器", "open":"启动日志"}
         self.input_box4.config(wrap="char" if mode != "open" else "none")
-        self.input_box4.delete("0.0","end")
+        self.input_box4.delete("1.0", "end")
         self.policy_title.config(text = a[mode])
         self.notes.config(text = "")
 
-        if mode == "use" : text1 = FileOperation.read_a_file(os.path.join("main_source", "app_source", "use_policy.txt"))
-        elif mode == "privacy" : text1 = FileOperation.read_a_file(os.path.join("main_source","app_source","privacy.txt"))
-        elif mode == "about" : text1 = FileOperation.read_a_file(os.path.join("main_source","app_source","about_app.txt"))
+        if mode == "use" : 
+            text1 = FileOperation.read_a_file(os.path.join("main_source", "app_source", "use_policy.txt"), "readlines")
+            for _t in text1 : self.input_box4.insert("end", _t)
+        elif mode == "privacy" : 
+            text1 = FileOperation.read_a_file(os.path.join("main_source","app_source","privacy.txt"), "readlines")
+            for _t in text1 : self.input_box4.insert("end", _t)
+        elif mode == "about" : 
+            text1 = FileOperation.read_a_file(os.path.join("main_source","app_source","about_app.txt"), "readlines")
+            for _t in text1 : self.input_box4.insert("end", _t)
         elif mode == "open" : 
             self.notes.config(text = "重新进入 “启动日志” 即可刷新内容")
             text1 = "\n".join([i.log_text for i in self.main_win.initialization_log])
             if not any([i.is_alive() for i in self.main_win.initialization_process]) : 
                 spend_time = max([i.get_spend_time() for i in self.main_win.initialization_log])
                 text1 += "\n初始化完毕，耗时%s秒" % (int(spend_time * 1000) / 1000)
-        self.input_box4.insert("end", text1)
+            self.input_box4.insert("end", text1)
 
 class Log_Display(tkinter.Frame) :
     
@@ -3014,13 +3064,14 @@ class Log_Display(tkinter.Frame) :
         self.main_win = main_win
         self.last_frame_name = None
 
-        self.log_title = tkinter.Label(self, bg="#d98719",fg="white",font=tk_tool.get_default_font(12), width=21, height=1)
+        self.log_title = tkinter.Label(self, bg="#d98719",fg="white",
+            font=tk_tool.get_default_font(12), width=21, height=1)
         self.log_title.config(text="后台日志信息")
         self.log_title.pack()
         frame_m10 = tkinter.Frame(self)
         sco1 = tkinter.Scrollbar(frame_m10,orient='vertical')
         sco2 = tkinter.Scrollbar(frame_m10,orient='horizontal')
-        self.input_box4 = tkinter.Text(frame_m10,height=21,width=25,font=tk_tool.get_default_font(10),
+        self.input_box4 = tkinter.Text(frame_m10,height=24,width=28,font=tk_tool.get_default_font(10),
             yscrollcommand=sco1.set, xscrollcommand=sco2.set, wrap="none")
         self.input_box4.bind("<FocusIn>",lambda a : main_win.set_focus_input(a))
         self.input_box4.grid()
@@ -3057,5 +3108,4 @@ class Log_Display(tkinter.Frame) :
     
     def copy_clipboard(self) :
         tk_tool.copy_to_clipboard(self.input_box4.get("0.0", "end")[:-1])
-
 

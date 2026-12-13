@@ -1,8 +1,8 @@
 import os,inspect,json,time,threading,re,base64,zlib,traceback,random
 from tkinter import ttk
 import tkinter, tkinter.messagebox
-import package.file_operation as FileOperation
 from typing import List, Dict, Union
+import package.file_operation as FileOperation
 import package.connent_API as connent_API
 import package.tk_tool as tk_tool
 
@@ -33,11 +33,14 @@ class user_manager :
         "user": {"account":None, "password":None, "data":None},
         "open_app_count": 0,
         "install_pack_list": {},
+        "command_qb": {"solved": [], "current": 0},
     }
 
     def __init__(self) :
         self.save_data = {}
         self.info_update = False
+        self.__content_hash = -1
+        self.__lock = threading.Lock()
 
         if os.path.isfile(self.save_path) :
             a = FileOperation.read_a_file(self.save_path)
@@ -59,8 +62,19 @@ class user_manager :
         if "password" not in self.save_data["user"] : self.save_data["user"]["password"] = None
         if "data" not in self.save_data["user"] : self.save_data["user"]["data"] = None
 
+        def time_loop() :
+            while 1 :
+                time.sleep(10)
+                try : self.write_back()
+                except : pass
+        threading.Thread(target=time_loop).start()
+
     def write_back(self) :
-        FileOperation.write_a_file(self.save_path, json.dumps(self.save_data, indent=4))
+        content = json.dumps(self.save_data, indent=4)
+        if self.__content_hash == hash(content) : return
+        with self.__lock :
+            FileOperation.write_a_file(self.save_path, content)
+            self.__content_hash = hash(content)
 
 
     def get_connent_header(self) :
@@ -69,7 +83,7 @@ class user_manager :
         copy_header['cookie'] = cookie
         return copy_header
 
-    def set_cookie(self, data:Dict[str,str]) :
+    def set_cookie(self, data:Dict[str, str]) :
         self.save_data["client_info"]["cookie"].update(data)
 
 
@@ -446,8 +460,7 @@ def get_app_infomation_and_login(Announcement, user:user_manager, log:initializa
         if request1 : 
             log.write_log("自动登录成功", 2)
             return True
-        else : 
-            log.write_log("自动登录失败", 2) ; return False
+        else : log.write_log("自动登录失败", 2) ; return False
 
     for i in [test_network, get_online_info, updata_info, get_info] :
         if not i() : break

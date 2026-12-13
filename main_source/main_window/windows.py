@@ -7,6 +7,8 @@ from typing import List, Dict, Union, Literal, TypedDict, Any
 from . import constant as app_constants
 from . import function as app_function
 from . import display_ui as display_ui
+from . import cb_editor as CB_Editor
+from . import commandQB as commandQB
 import package.file_operation as file_IO
 from .. import bedrock_edition as Minecraft_BE #模拟世界模块加载
 
@@ -25,11 +27,13 @@ class DisplayUI(TypedDict) :
     structure_transfor: display_ui.BE_Structure_Tool
     mcworld_reader: display_ui.BE_World_Tool
     copy_file_command: display_ui.Copy_File_Command
+    command_qb: commandQB.CommandQB
     game_ready: display_ui.Game_Ready
     create_world: display_ui.Create_World
     game_run: display_ui.Game_Run
     gamerunning_setting: display_ui.GameRunning_Setting
     game_terminal: display_ui.Game_Terminal
+    game_cb_editor: CB_Editor.Game_CBfileEditor
     choose_expand: display_ui.Choose_Expand
     setting_frame: display_ui.Setting
     login_frame: display_ui.Login
@@ -132,7 +136,8 @@ class HTTP_Request_Handler(http.server.SimpleHTTPRequestHandler) :
         OperationMode = query_components.get("operation", None)
         if (OperationMode not in operation_mode) : return {"state": 2 , "msg": "指定操作不合法"}
 
-        try : return operation_mode[OperationMode](query_components)
+        new_dict = {i:j for i,j in query_components.items() if i != "operation"}
+        try : return operation_mode[OperationMode](new_dict)
         except : return {"state" : 5 , "msg" : traceback.format_exc()}
 
 
@@ -150,7 +155,7 @@ class HTTP_Request_Handler(http.server.SimpleHTTPRequestHandler) :
 
             send_bytes = self.do_Get_Behiver(query_components)
             self.send_response(200)
-            self.send_header('Content-type', 'texthtml')
+            self.send_header('Content-type', 'text/html; charset=utf-8')
             self.end_headers()
             self.wfile.write(send_bytes)
         else : super().do_GET()
@@ -191,15 +196,15 @@ class HTTP_Custom_Server(http.server.ThreadingHTTPServer) :
             oldest_uid = next(iter(self.temp_file))
             del self.temp_file[oldest_uid]
 
-        return uid
+        return f"http://localhost:32323/?tempfile={uid}"
 
 
 class control_windows :
 
     def __init__(self):
         self.window = tkinter.Tk()
-        self.window.title('minecraft命令调试器')
-        self.window.geometry('300x600')
+        self.window.title('MCBE 命令模拟器')
+        self.window.geometry('300x640')
         http_Resquest = functools.partial(HTTP_Request_Handler, directory="local_server", main_win=self)
 
         self.now_display_frame:str = ""                                                 #当前显示的UI ID
@@ -244,12 +249,14 @@ class control_windows :
         self.display_frame["structure_transfor"] = display_ui.BE_Structure_Tool(self)
         self.display_frame["mcworld_reader"] = display_ui.BE_World_Tool(self)
         self.display_frame["copy_file_command"] = display_ui.Copy_File_Command(self)
+        self.display_frame["command_qb"] = commandQB.CommandQB(self)
 
         self.display_frame["game_ready"] = display_ui.Game_Ready(self)
         self.display_frame["create_world"] = display_ui.Create_World(self)
         self.display_frame["game_run"] = display_ui.Game_Run(self)
         self.display_frame["gamerunning_setting"] = display_ui.GameRunning_Setting(self)
         self.display_frame["game_terminal"] = display_ui.Game_Terminal(self)
+        self.display_frame["game_cb_editor"] = CB_Editor.Game_CBfileEditor(self)
 
         self.display_frame["choose_expand"] = display_ui.Choose_Expand(self)
 
@@ -271,6 +278,7 @@ class control_windows :
         threading.Thread(target=lambda:[time.sleep(10), os._exit(0)]).start()
         if self.game_process is not None : 
             self.display_frame["game_run"].exit_world()
+        self.user_manager.write_back()
         time.sleep(0.5)
         os._exit(0)
 
@@ -328,7 +336,13 @@ class control_windows :
     def display_simulator_UI(self) :
         self.button_bar.set_menu_text(1)
         if not self.game_process : self.set_display_frame("game_ready")
-        else : self.set_display_frame("game_run")
+        elif self.display_frame["game_run"].display_mode == "running" :
+            self.set_display_frame("game_run")
+        else :
+            editor = self.display_frame.get("game_cb_editor")
+            if editor is not None : editor.bind_world(self.game_process.WorldPath)
+            self.set_display_frame("game_cb_editor")
+            if editor is not None : editor.show()
 
     def display_userdata_UI(self):
         account_data = self.user_manager.get_account(False)

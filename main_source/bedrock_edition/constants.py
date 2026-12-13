@@ -3,9 +3,9 @@ from typing import Literal
 DimensionID = Literal["overworld", "nether", "the_end"]
 
 DIMENSION_INFO = {
-    "overworld":{"scale":1, "height":[-64,320], "Time":True},
-    "nether":{"scale":8, "height":[0,128], "Time":False},
-    "the_end":{"scale":1, "height":[0,256], "Time":False}
+    "overworld":{"scale":1, "height":[-64,320], "Time":True, "translate":"主世界"},
+    "nether":{"scale":8, "height":[0,128], "Time":False, "translate":"下界"},
+    "the_end":{"scale":1, "height":[0,256], "Time":False, "translate":"末地"}
 }
 MITRAX = {
     "rotate": {

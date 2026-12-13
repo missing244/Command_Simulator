@@ -19,14 +19,22 @@ def calc_local(context: CommandContext, offsets:List[float]) -> Vector3:
     # 局部偏移向量：左(offsets[0])、上(offsets[1])、前(offsets[2])
     local_offset = Vector3(offsets[0], offsets[1], offsets[2])
     world_offset = rot_matrix.transform_vector(local_offset)
-    return pos + world_offset
+    result = [i+j for i, j in zip(pos, world_offset)]
+    for i, v in enumerate(result) :
+        if v > 30000000 : result[i] = 30000000
+        if v < -30000000 : result[i] = -30000000
+    return Vector3(result[0], result[1], result[2])
 
 def calc_abs_rel(context: CommandContext, components:Tuple[bool, float]) -> Vector3:
     pos = Vector3(*context.location)
     result = []
     for i, (is_rel, val) in enumerate(components):
         if is_rel: result.append(pos[i] + val)
+        elif i != 1 and isinstance(val, int) : result.append(val+0.5)
         else: result.append(val)
+    for i, v in enumerate(result) :
+        if v > 30000000 : result[i] = 30000000
+        if v < -30000000 : result[i] = -30000000
     return Vector3(result[0], result[1], result[2])
 
 def Pos_Compiler(token_cursor: TokenCursor) -> Callable[[CommandContext], Vector3]:
@@ -84,6 +92,7 @@ def Rotation_Compiler(token_cursor:TokenCursor) -> Callable[[CommandContext], Li
     components = []  # 每个元素为 (is_relative, value)
     for _ in range(2):
         tok = token_cursor.advance()
+        if not tok : components.append((True, 0.0)) ; continue
 
         ttype = tok["type"]
         if ttype == "Absolute_Rotation": components.append((False, float(tok["token"])))
@@ -172,7 +181,6 @@ def Condition_Block_Compiler(_game:MinecraftSimulator, token_cursor: TokenCursor
     if next_tok and next_tok["type"] == "Start_BlockState_Argument": 
         token_cursor.advance()
         states = _parse_block_states(token_cursor, block_id)
-        print(states)
         _block = BlockPermutation(block_id, states)
         testblockID = _block.name
         testblockStates = _block.states

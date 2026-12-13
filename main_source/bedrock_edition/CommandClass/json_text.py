@@ -44,7 +44,7 @@ def ItemComponent_Compiler(_game:MinecraftSimulator, token_cursor:TokenCursor) :
     elif "minecraft:can_destroy" in component_json :
         for _block_id in component_json["minecraft:can_destroy"]["blocks"] :
             if not isinstance(_block_id, str) : raise CompileError('can_destroy.blocks内含有非字符串参数', start, end)
-            _block_id = _block_id if _block_id.startswith("minecraft:") else f"minecraft:{_block_id}"
+            _block_id = _block_id if ":" in _block_id else f"minecraft:{_block_id}"
             if _block_id not in _game.GameSource.BLOCK : raise CompileError('can_destroy.blocks内含有不存在的方块ID：%s' % _block_id, start, end)
 
     if "minecraft:can_place_on" in component_json and (
@@ -56,7 +56,7 @@ def ItemComponent_Compiler(_game:MinecraftSimulator, token_cursor:TokenCursor) :
     elif "minecraft:can_place_on" in component_json :
         for _block_id in component_json["minecraft:can_place_on"]["blocks"] :
             if not isinstance(_block_id, str) : raise CompileError('can_place_on.blocks内含有非字符串参数', start, end)
-            _block_id = _block_id if _block_id.startswith("minecraft:") else f"minecraft:{_block_id}"
+            _block_id = _block_id if ":" in _block_id else f"minecraft:{_block_id}"
             if _block_id not in _game.GameSource.BLOCK : raise CompileError('can_place_on.blocks内含有不存在的方块ID：%s' % _block_id, start, end)
 
     if "minecraft:item_lock" in component_json and (
@@ -90,9 +90,9 @@ def RunTime_Analysis(context:CommandContext, _game:MinecraftSimulator, rawtext_j
             text_list.append(", ".join(e.__str__() for e in entity_list))
             continue
 
-        elif "scores" in text_json:
-            objective_name = text_json["scores"]["objective"]
-            name_value = text_json["scores"]["name"]
+        elif "score" in text_json:
+            objective_name = text_json["score"]["objective"]
+            name_value = text_json["score"]["name"]
 
             objective = scoreboard.get_objective(objective_name)
             if objective is None: continue
@@ -172,26 +172,26 @@ def Rawtext_Analysis(_game: MinecraftSimulator, rawtext_json:dict, token_range:d
             except CompileError as e: raise CompileError(f"{current_path}.selector: {e}", **token_range) from e
             text_json["selector"] = entity_func
 
-        elif "scores" in text_json:
-            if not isinstance(text_json["scores"], dict):
-                raise CompileError(f"{current_path}.scores: 需要提供对象", **token_range)
-            if "objective" not in text_json["scores"]:
-                raise CompileError(f"{current_path}.scores: 缺少 'objective'", **token_range)
-            if "name" not in text_json["scores"]:
-                raise CompileError(f"{current_path}.scores: 缺少 'name'", **token_range)
-            if not isinstance(text_json["scores"]["objective"], str):
-                raise CompileError(f"{current_path}.scores.objective: 需要提供字符串", **token_range)
-            if not isinstance(text_json["scores"]["name"], str):
-                raise CompileError(f"{current_path}.scores.name: 需要提供字符串", **token_range)
+        elif "score" in text_json:
+            if not isinstance(text_json["score"], dict):
+                raise CompileError(f"{current_path}.score: 需要提供对象", **token_range)
+            if "objective" not in text_json["score"]:
+                raise CompileError(f"{current_path}.score: 缺少 'objective'", **token_range)
+            if "name" not in text_json["score"]:
+                raise CompileError(f"{current_path}.score: 缺少 'name'", **token_range)
+            if not isinstance(text_json["score"]["objective"], str):
+                raise CompileError(f"{current_path}.score.objective: 需要提供字符串", **token_range)
+            if not isinstance(text_json["score"]["name"], str):
+                raise CompileError(f"{current_path}.score.name: 需要提供字符串", **token_range)
 
-            name_str = text_json["scores"]["name"].strip()
+            name_str = text_json["score"]["name"].strip()
             if name_str and name_str[0] == "@":
-                parser_result = Parser.parser_v2(text_json["scores"]["name"], _game.GameVersion)
+                parser_result = Parser.parser_v2(text_json["score"]["name"], _game.GameVersion)
                 if not parser_result.success :
-                    raise CompileError(f"{current_path}.scores.name: 选择器语法错误: {parser_result.error.args[0]}", **token_range)
+                    raise CompileError(f"{current_path}.score.name: 选择器语法错误: {parser_result.error.args[0]}", **token_range)
                 try : entity_func = Selector_Compiler(_game, parser_result.create_cursor())
                 except CompileError as e: raise CompileError(f"{current_path}.selector: {e}", **token_range) from e
-                text_json["scores"]["name"] = entity_func
+                text_json["score"]["name"] = entity_func
 
         elif "translate" in text_json:
             if not isinstance(text_json["translate"], str):
@@ -201,8 +201,9 @@ def Rawtext_Analysis(_game: MinecraftSimulator, rawtext_json:dict, token_range:d
                 with_data = text_json["with"]
                 if isinstance(with_data, dict):
                     Rawtext_Analysis(_game, with_data, token_range, path=current_path+".with")
-                elif isinstance(with_data, list) and not all(isinstance(i, str) for i in with_data):
-                    raise CompileError(f"{current_path}.with: 列表只能包含字符串", **token_range)
+                elif isinstance(with_data, list) :
+                    if any(not isinstance(i, str) for i in with_data):
+                        raise CompileError(f"{current_path}.with: 列表只能包含字符串", **token_range)
                 else: raise CompileError(f"{current_path}.with: 需要提供字符串列表或 rawtext 对象", **token_range)
 
         else: raise CompileError(f"{current_path}: 元素需要提供有效的组件信息", **token_range)

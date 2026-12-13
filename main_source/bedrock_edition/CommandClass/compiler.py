@@ -1,6 +1,7 @@
 from typing import Dict, Union, List, Tuple, Literal, Callable
 import functools, traceback, json, itertools
-from .__private import MinecraftSimulator, CommandContext, BlockPermutation, CompileError, BlockConditionCall
+from .__private import MinecraftSimulator, CommandContext
+from .__private import BlockPermutation, CompileError, BlockConditionCall
 from .. import MCCommandParser
 
 
@@ -38,7 +39,7 @@ class CommandPerProcess:
                 self.selectors.append(call_obj)
                 self.selectors_token_index.append((_start, _end))
             elif token["type"] in {"Json_Start", "SelectorMsg"} :
-                if self.args.get("Command")[0] in rawtext_command : 
+                if set(self.args.get("Command")) & rawtext_command : 
                     call_obj = Rawtext_Compiler(self.__game, token_cursor)
                 elif token["type"] == "SelectorMsg" : call_obj = SelectorMsg_Compiler(self.__game, token_cursor)
                 else : call_obj = ItemComponent_Compiler(self.__game, token_cursor)
@@ -52,14 +53,15 @@ class CommandPerProcess:
             elif token["type"] in {"Block_ID", "Block_ID(Condition)"} :
                 block_id = token["token"]
                 if token["type"] == "Block_ID" : 
+                    _start = token_cursor.tell()
                     call_obj = Block_Compiler(self.__game, token_cursor, block_id)
                     if call_obj.name not in self.__game.GameSource.BLOCK: 
-                        raise CompileError(f"不存在的方块 ID: {block_id}", token_cursor.tell(), token_cursor.tell()+1)
+                        raise CompileError(f"不存在的方块 ID: {block_id}", _start, _start)
                 else : call_obj = Condition_Block_Compiler(self.__game, token_cursor, block_id)
                 self.blocks.append(call_obj)
             else :
                 self.args.setdefault(token["type"], []).append(token["token"])
-                self.args_token_index.setdefault(token["type"], []).append((token_cursor.tell(), token_cursor.tell()+1))
+                self.args_token_index.setdefault(token["type"], []).append((token_cursor.tell(), token_cursor.tell()))
                 token_cursor.advance()
 
 def Start_Compile(_game:MinecraftSimulator, parser_result:MCCommandParser.ParserResult) -> Union[functools.partial, CompileError] :
@@ -81,8 +83,9 @@ def Start_Compile(_game:MinecraftSimulator, parser_result:MCCommandParser.Parser
     except Exception as e : raise e
     else : return callback
 
-    
 
+
+from . import sub_compiler_0 as SubComplier0
 from . import sub_compiler_1 as SubComplier1
 from . import sub_compiler_2 as SubComplier2
 from . import sub_compiler_3 as SubComplier3
@@ -113,18 +116,8 @@ Command_Compiler_Mapping = {
     "title":SubComplier3.titleraw, "titleraw":SubComplier3.titleraw, "toggledownfall":SubComplier3.toggledownfall,
     "volumearea":SubComplier3.volumearea, "tell":SubComplier3.tell, "msg":SubComplier3.tell,
     "w":SubComplier3.tell, "weather":SubComplier3.weather, "xp":SubComplier3.xp,
+
+    "execute": {(0,0,0):SubComplier0.execute_1_19, (1,19,50):SubComplier0.execute_1_19_50},
+    "function":SubComplier0.function
 }
-
-
-
-"""
-Command_Compiler_Mapping = {
-    "execute": {(0,0,0):SubComplier0.execute_1_19, (1,19,50):SubComplier0.execute_1_19_50}, "function":SubComplier0.function,
-
-    
-    
-    
-
-  }
-"""
 

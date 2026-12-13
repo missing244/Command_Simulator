@@ -1,5 +1,5 @@
 from dataclasses import dataclass, field
-from .. import Constants, np, MCCommandParser
+from .. import Constants, np, MCCommandParser, MCStructureManage
 from ..GameClass.entity import Entity, Player
 from ..GameClass.block import BlockPermutation
 from ..GameClass.item import ItemStack, ItemDurabilityComponent
@@ -16,13 +16,37 @@ import struct, io, json
 #   ("setblock", x, y, z, block_index)
 #   ("fill",  x1, y1, z1, x2, y2, z2, block_index, replace_condition_index)
 #   ("clone", x1, y1, z1, x2, y2, z2, x3, y3, z3, filter_condition_index)
+#   ("structure_save", x1, y1, z1, x2, y2, z2, name)
+#   ("structure_load", x1, y1, z1, rotate, mirror, name)
 # 坐标均为方块坐标：(x1,y1,z1)~(x2,y2,z2) 是源区域（fill 里就是填充区域）的两个端点且已排序，
 # (x3,y3,z3) 是 clone 的目标起点；
 # 末位是该操作涉及的"第二个方块"（fill 的替换条件方块 / clone 的 filter 过滤方块）的调色板下标，
 # 该方块不存在、或条件谓词无法唯一确定某个方块时为 None。
-BlockOP = Union[Tuple[Literal["setblock"], int, int, int, int],
-    Tuple[Literal["fill"], int, int, int, int, int, int, int, Optional[int]],
-    Tuple[Literal["clone"], int, int, int, int, int, int, int, int, int, Optional[int]]]
+# 1 -> "setblock"   
+# 2 -> "fill-destroy"    3 -> "fill-hollow"   4 -> "fill-keep"   5 -> "fill-outline"   6 -> "fill-replace"
+# 10 -> "clone-replace"        11 -> "clone-masked"        12 -> "clone-filtered"
+# 13 -> "clone-replace-move"   14 -> "clone-masked-move"   15 -> "clone-filtered-move"
+# 20 -> "structure_save"   21 -> "structure_load"
+BlockOP = Union[
+    Tuple[Literal[1], int, int, int, int],
+    Tuple[Literal[2,3,4,5,6], int, int, int, int, int, int, int, Optional[int]],
+    Tuple[Literal[10,11,12,13,14,15], int, int, int, int, int, int, int, int, int, Optional[int],
+    Tuple[Literal[20], int, int, int, int, int, int, str],
+    Tuple[Literal[21], int, int, int, str, Literal[0,1,2,3], Literal[0,1,2,3]]
+    #rotate: 0,1,2,3 -> 0/90/180/270 度；mirror: 0,1,2,3 -> "none","x","z","xz"
+]]
+#实体操作记录
+# 1 -> "none"   2 -> "summon"   3 -> "kill"    4 -> "tp"
+EntityOP = Union[
+    Tuple[Literal[1,2,3], List[Entity]],
+    Tuple[Literal[4], List[Entity], Literal[0, 1, 2, 3], float, float, float] #0, 1, 2, 3是维度
+]
+#粒子操作记录
+# 0 -> "add"
+ParticleOP = Union[
+    Tuple[Literal[0], float, float, float],
+]
+
 
 MCCommandCall = Callable[[MinecraftSimulator, "CommandContext"], "CommandResult"]
 SelectorCallFunction = Callable[[MinecraftSimulator, "CommandContext"], List[Entity]]
@@ -71,8 +95,8 @@ class CommandContext :
     def __repr__(self) -> str:
         return (
             f"CommandContext(executer={self.executer!r}, "
-            f"dimension={self.dimension!r}, pos={self.location!r}, "
-            f"rotate={self.rotation!r}"
+            f"dimension={self.dimension}, pos={self.location!r}, "
+            f"rotate={self.rotation!r})"
         )
 
 
@@ -94,11 +118,11 @@ class CommandContext :
         return self.__class__(self.executer, self.dimension, self.location, rot)
 
 
-    def serialize(self) -> bytes:
+    def serialization(self) -> bytes:
         """序列化为紧凑二进制格式（小端序）"""
         if isinstance(self.executer, Entity) : executor_id = self.executer.UniqueID
-        elif self.executer == "Server" : executor_id = int.from_bytes("\xff\xff\xff\xff\xff\xff\xff\xf0")
-        elif self.executer == "CommandBlock" : executor_id = int.from_bytes("\xff\xff\xff\xff\xff\xff\xff\xf1")
+        elif self.executer == "Server" : executor_id = int.from_bytes(b"\xff\xff\xff\xff\xff\xff\xff\xf0", "big", signed=True)
+        elif self.executer == "CommandBlock" : executor_id = int.from_bytes(b"\xff\xff\xff\xff\xff\xff\xff\xf1", "big", signed=True)
         dim_name = self.dimension.Identifier
         dim_id = self.DIMENSION_ID_MAP.get(dim_name, 0)
         pos = [i.value for i in self.location]
@@ -112,17 +136,43 @@ class CommandContext :
             pos[0], pos[1], pos[2],
             rot[0], rot[1])
 
+    def serialization_lightweight(self) -> dict :
+        executer = self.executer
+        if not isinstance(executer, str) : executer = repr(executer)
+
+        return {
+            "executer": executer,
+            "dimension": Constants.DIMENSION_INFO[self.dimension.Identifier]["translate"],
+            "pos": [round(float(value), 5) for value in self.location],
+            "rotation": [round(float(value), 5) for value in self.rotation],
+        }
+
 @dataclass
 class CommandResult :
     """
-    CommandResult序列化（字段顺序即 serialize() 的写出顺序，affected_blocks 写在最后）:
-        bool    success
-        string  command
-        string  output
-        array   context_history      // 元素为 CommandContext
-        array   affected_entities    // 元素为 Entity.serialization_dict() 的 JSON
-        array   child_results        // 元素为 CommandResult（递归）
-        json    affected_blocks      // 单个方块操作记录 BlockOP，无方块改动时为 null
+    CommandResult 的二进制序列化格式（版本 2，小端序）：
+
+        bytes   b"CRS2"                 魔数 + 版本
+        u8      success                 0/1
+        string  command                 u32 字节长度 + UTF-8
+        string  output                  u32 字节长度 + UTF-8
+        u16     context_history 个数 + 每个 CommandContext.serialization()
+        u32     child_results 个数 + 每个 (u32 字节长度 + 子结果字节)
+        u8      affected_blocks 是否存在(0/1) + BlockOP 载荷
+        u8      affected_entities 是否存在(0/1) + u16 条目数 + 每条 EntityOP 载荷
+        u8      affected_particle 是否存在(0/1) + ParticleOP 载荷
+
+    BlockOP 载荷（u8 op + 按类型）:
+        1        setblock        : i32 x, y, z, block_index
+        2~6      fill 系列       : i32 x1,y1,z1,x2,y2,z2, block_index, i32 条件方块下标(-1=None)
+        10~15    clone 系列      : i32 x1,y1,z1,x2,y2,z2, x3,y3,z3, i32 过滤方块下标(-1=None)
+        20       structure_save  : i32 x1,y1,z1,x2,y2,z2, string name
+        21       structure_load  : i32 x,y,z, u8 rotate, u8 mirror, string name
+    EntityOP 载荷（affected_entities 里每条记录对应一次实体操作，可有多条）:
+        u8 op(1/2/3), u32 个数, 每个 i64 UniqueID
+        op==4（tp）额外：u8 dimension, f32 x, y, z
+    ParticleOP 载荷:
+        u8 op(0=add), f32 x, y, z
     """
 
     success: bool
@@ -130,17 +180,32 @@ class CommandResult :
     output: str
     context_history: List[CommandContext]
     affected_blocks: BlockOP = None
-    affected_entities: List[dict] = ()
+    affected_entities: List[EntityOP] = field(default_factory=list)
+    affected_particle: ParticleOP = None
     child_results: List["CommandResult"] = ()
 
-    def set_affected_entities(self, iterable:Iterable[Entity]) :
-        self.affected_entities = [_entity.serialization_dict() for _entity in iterable]
+    MAGIC = b"CRS1"
+
+
+    def set_affected_entities(self, iterable:Iterable[Entity], op:int=1, addition_data:list=()) :
+        """记录一次实体操作（op：1 none / 2 summon / 3 kill / 4 tp）。tp 的 addition_data 为 (维度id, x, y, z)"""
+        if op not in (1, 2, 3, 4) : raise ValueError("未知的 EntityOP 操作码：%r" % (op,))
+        if op == 4 and len(addition_data) != 4 :
+            raise ValueError("EntityOP(tp) 需要 addition_data=(dimension, x, y, z)")
+        if op != 4 and addition_data :
+            raise ValueError("只有 tp(op 4) 支持 addition_data")
+        self.affected_entities.append( (op, list(iterable), *addition_data) )
         return self
 
     def set_affected_blocks(self, block_op:Optional[BlockOP]) :
         """记录本次命令改动的方块：传入一个 BlockOP 元组，None 表示没有方块改动"""
         self.affected_blocks = None if block_op is None else tuple(block_op)
         return self
+
+    def set_affected_particle(self, particle_op:Tuple[int, float, float, float]) :
+        self.affected_particle = particle_op
+        return self
+
 
     @staticmethod
     def write_string(buf:io.BytesIO, s:str):
@@ -149,45 +214,113 @@ class CommandResult :
         buf.write(str_len)
         buf.write(data)
 
-    def serialize(self) -> bytes :
+    @staticmethod
+    def write_number(buf:io.BytesIO, fmt:str, *values) :
+        buf.write(struct.pack("<" + fmt, *values))
+
+    @classmethod
+    def write_block_op(cls, buf:io.BytesIO, block_op:BlockOP) :
+        """按 BlockOP 的 op 码写出对应字段"""
+        op = int(block_op[0])
+        cls.write_number(buf, "B", op)
+        if op == 1 :
+            if len(block_op) != 5 : raise ValueError("BlockOP(setblock) 字段数应为 5")
+            cls.write_number(buf, "iiii", *block_op[1:])
+        elif 2 <= op <= 6 :
+            if len(block_op) != 9 : raise ValueError("BlockOP(fill) 字段数应为 9")
+            cls.write_number(buf, "iiiiii", *block_op[1:7])
+            cls.write_number(buf, "i", int(block_op[7]))
+            cls.write_number(buf, "i", -1 if block_op[8] is None else int(block_op[8]))
+        elif 10 <= op <= 15 :
+            if len(block_op) != 11 : raise ValueError("BlockOP(clone) 字段数应为 11")
+            cls.write_number(buf, "iiiiiiiii", *block_op[1:10])
+            cls.write_number(buf, "i", -1 if block_op[10] is None else int(block_op[10]))
+        elif op == 20 :
+            if len(block_op) != 8 : raise ValueError("BlockOP(structure_save) 字段数应为 8")
+            x1, y1, z1, x2, y2, z2, name = block_op[1:]
+            cls.write_number(buf, "iiiiii", int(x1), int(y1), int(z1), int(x2), int(y2), int(z2))
+            cls.write_string(buf, str(name))
+        elif op == 21 :
+            if len(block_op) != 7 : raise ValueError("BlockOP(structure_load) 字段数应为 7")
+            x, y, z, rotate, mirror, name = block_op[1:]
+            cls.write_number(buf, "iiiBB", int(x), int(y), int(z), int(rotate), int(mirror))
+            cls.write_string(buf, str(name))
+        else :
+            raise ValueError("未知的 BlockOP 操作码：%r" % (op,))
+
+    @classmethod
+    def write_entity_op(cls, buf:io.BytesIO, entity_op:EntityOP) :
+        """按 EntityOP 的 op 码写出实体 UniqueID 列表（tp 额外写维度与坐标）"""
+        op = int(entity_op[0])
+        if op not in (1, 2, 3, 4) : raise ValueError("未知的 EntityOP 操作码：%r" % (op,))
+
+        entities = entity_op[1]
+        ids = []
+        for item in entities :
+            if isinstance(item, Entity) : ids.append(int(item.UniqueID))
+            else : raise TypeError("affected_entities 元素必须是 Entity")
+
+        cls.write_number(buf, "BI", op, len(ids))
+        for uid in ids : cls.write_number(buf, "q", uid)
+
+        if op == 4 :
+            if len(entity_op) != 6 : raise ValueError("EntityOP(tp) 字段数应为 6")
+            dimension, x, y, z = entity_op[2:6]
+            cls.write_number(buf, "Bfff", int(dimension), float(x), float(y), float(z))
+        elif len(entity_op) != 2 :
+            raise ValueError("EntityOP(none/summon/kill) 字段数应为 2")
+
+    def serialization(self) -> bytes :
         buf = io.BytesIO()
 
-        buf.write(self.success.to_bytes(1, "little", signed=False))   # success (byte)
-        self.write_string(buf, self.command)                          # command (string)
-        self.write_string(buf, self.output)                           # output (string)
+        buf.write(self.MAGIC)                                         # 魔数 + 版本
+        buf.write(b"\x01" if self.success else b"\x00")               # success
+        self.write_string(buf, self.command)                          # command
+        self.write_string(buf, self.output)                           # output
 
-        # context_history (array of CommandContext)
-        data_len = len(self.context_history).to_bytes(2, "little", signed=False)
-        buf.write(data_len)
-        for ctx in self.context_history: buf.write(ctx.serialize())
+        # context_history：u16 个数 + 每个 CommandContext
+        self.write_number(buf, "H", len(self.context_history))
+        for ctx in self.context_history :
+            buf.write(ctx.serialization())
 
-        # affected_entities (array of int64)
-        data_len = len(self.affected_entities).to_bytes(4, "little", signed=False)
-        buf.write(data_len)
-        for _entity in self.affected_entities:
-            _entity_bytes = json.dumps(_entity, separators=(',', ':')).encode("utf-8")
-            data_len = len(_entity_bytes).to_bytes(4, "little", signed=False)
-            buf.write(data_len)
-            buf.write(_entity_bytes)
+        # affected_blocks
+        buf.write(b"\x01" if self.affected_blocks is not None else b"\x00")
+        if self.affected_blocks is not None :
+            self.write_block_op(buf, self.affected_blocks)
 
-        # child_results (array of CommandResult)
-        data_len = len(self.child_results).to_bytes(4, "little", signed=False)
-        buf.write(data_len)
-        for child in self.child_results:
-            child_bytes = child.serialize()
-            data_len = len(child_bytes).to_bytes(4, "little", signed=False)
-            buf.write(data_len)
-            buf.write(child_bytes)
+        # affected_entities：u8 是否存在 + u16 条目数 + 每条 EntityOP
+        has_entities = bool(self.affected_entities)
+        buf.write(b"\x01" if has_entities else b"\x00")
+        if has_entities :
+            self.write_number(buf, "H", len(self.affected_entities))
+            for entity_op in self.affected_entities :
+                self.write_entity_op(buf, entity_op)
 
-        # affected_blocks (单个方块操作记录 BlockOP，JSON；无方块改动时是 "null")
-        # 放在 child_results 之后，是为了让"只解析到 child_results 就结束"的旧解析器仍能工作
-        block_bytes = json.dumps(
-            None if self.affected_blocks is None else list(self.affected_blocks),
-            separators=(',', ':')).encode("utf-8")
-        buf.write(len(block_bytes).to_bytes(4, "little", signed=False))
-        buf.write(block_bytes)
+        # affected_particle
+        buf.write(b"\x01" if self.affected_particle is not None else b"\x00")
+        if self.affected_particle is not None :
+            op, x, y, z = self.affected_particle
+            self.write_number(buf, "Bfff", int(op), float(x), float(y), float(z))
 
         return buf.getvalue()
+
+    def serialization_lightweight(self) -> dict :
+        contexts = []
+        for context in self.context_history :
+            contexts.append(context.serialization_lightweight())
+
+        affect_entities = []
+        for entity_op in self.affected_entities :
+            entities = entity_op[1]
+            for entity in entities : affect_entities.append(repr(entity))
+
+        return {
+            "success": bool(self.success),
+            "command": self.command,
+            "output": self.output,
+            "contexts": contexts,
+            "affect_entities": affect_entities
+        }
 
 @dataclass
 class CommandRuntimeError(Exception):

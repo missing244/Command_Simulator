@@ -116,14 +116,12 @@ class _Number(metaclass=Numbur_Meta) :
         else : return self.value <= other.value
 
     def __eq__(self, other) :
-        if isinstance(other,(int,float)) : return self.value == other
-        elif isinstance(other,NUMBER_TYPE_TUPLE) : return self.value == other.value
-        else : return False
+        if isinstance(other,NUMBER_TYPE_TUPLE) : return self.value == other.value
+        else : return self.value == other
 
     def __ne__(self, other) :
-        if isinstance(other,(int,float)) : return self.value != other
-        elif isinstance(other,NUMBER_TYPE_TUPLE) : return self.value != other.value
-        else : return False
+        if isinstance(other,NUMBER_TYPE_TUPLE) : return self.value != other.value
+        else : return self.value != other
 
     def __gt__(self, other) :
         if isinstance(other,(int,float)) : return self.value > other

@@ -2,7 +2,7 @@ from .compiler import CommandPerProcess
 from .__private import *
 from . import CompileError
 import functools, string, random, math, itertools, json, copy
-from typing import Dict, Union, List, Tuple, Literal, Callable
+from typing import Dict, Union, List, Tuple, Literal, Callable, Any
 DISTANCE_FUNC = lambda pos1x,pos1z,pos2x,pos2z: (pow(pos1x-pos2x, 2) + pow(pos1z-pos2z, 2)) ** 0.5
 EntitySlotAcceptItem = {
     "slot.armor.chest" : ["minecraft:leather_chestplate","minecraft:chainmail_chestplate","minecraft:iron_chestplate",
@@ -150,13 +150,20 @@ class kill :
     def run(context:CommandContext, game:MinecraftSimulator, s:str, entity_get:SelectorCallFunction=None) :
         if entity_get : entity_list:List[Entity] = entity_get(context, game)
         else : entity_list:List[Entity] = [context.executer] if isinstance(context.executer, Entity) else []
+        for _i in range(len(entity_list)-1, -1, -1) : #条件剔除创造模式的玩家
+            _e = entity_list[_i]
+            if isinstance(_e, Player) and _e.GameMode.Mode == 1 : entity_list.pop(_i)
         if not entity_list : return CommandResult(False, s, "无选择器匹配的实体", [context])
 
-        name_list = [str(i) for i in entity_list]
+        group:Dict[Tuple[str, str], int] = {}
+        for entity in entity_list :
+            key = (entity.Identifier, str(entity))
+            group[key] = group.get(key, 0) + 1
         for entity in entity_list : entity.kill()
-        temp = string.Template("清除了$count个实体：\n$entity").substitute(
-            count = len(name_list), entity = ", ".join(name_list))
-        return CommandResult(True, s, temp, [context]).set_affected_entities(entity_list)
+        temp = string.Template("清除了$count个实体：\n$detail").substitute(
+            count = len(entity_list),
+            detail = "\n".join("(%s, %s) -> %d" % (key[0], key[1], count) for key, count in group.items()))
+        return CommandResult(True, s, temp, [context]).set_affected_entities(entity_list, 3)
 
 class list_command :
     """
@@ -396,12 +403,14 @@ class loot :
         if error : return CommandResult(False, s, error, [context])
         str_pos = tuple(round(i, 3) for i in pos)
 
+        entity_list = []
         for item in item_list :
             _entity = context.dimension.spawn_entity("minecraft:item", pos, (0, 0))
             _comp:EntityDefine.EntityItemComponent = _entity.get_component(EntityDefine.EntityItemComponent)
             if _comp is not None : _comp.ItemStack = item
+            entity_list.append(_entity)
         temp = string.Template("$pos 生成了$count个战利品").substitute(pos=str_pos, count = len(item_list))
-        return CommandResult(True, s, temp, [context])
+        return CommandResult(True, s, temp, [context]).set_affected_entities(entity_list, 2)
 
     @classmethod
     def replace_block(cls, context:CommandContext, game:MinecraftSimulator, s:str, pos_get:PosCallFunction,
@@ -588,9 +597,8 @@ class particle :
         else : spawn_pos = [i for i in context.location]
 
         str_spawn_pos = tuple(round(i, 3) for i in spawn_pos)
-        context.dimension.spawn_particle(particle_id, spawn_pos)
         temp = string.Template("已在 $pos 生成了粒子 $name").substitute(pos = str_spawn_pos, name = particle_id)
-        return CommandResult(True, s, temp, [context])
+        return CommandResult(True, s, temp, [context]).set_affected_particle((0, *spawn_pos))
 
 class place :
     """
@@ -913,13 +921,13 @@ class ride :
             return functools.partial(cls.evict_riders, s=command, entity_get=entity_func)
 
         raw_id = pre_process.args["Entity_Type"][0]
-        entity_id = raw_id if raw_id.startswith("minecraft:") else "minecraft:%s" % raw_id
+        entity_id = raw_id if ":" in raw_id else "minecraft:%s" % raw_id
         token_index = pre_process.args_token_index["Entity_Type"][0]
         entity_def = _game.GameSource.ENTITY.get(entity_id)
         if entity_def is None :
-            raise CompileError("不存在的实体ID：%s" % entity_id, token_index[0], token_index[1])
+            raise CompileError("不存在的实体ID：%s" % entity_id, token_index[0], token_index[0])
         if not entity_def.get("description", {}).get("is_summonable", True) :
-            raise CompileError("不能被召唤的实体ID：%s" % entity_id, token_index[0], token_index[1])
+            raise CompileError("不能被召唤的实体ID：%s" % entity_id, token_index[0], token_index[0])
 
         event = pre_process.args.get("Event_Type", (None, ))[0]
         name = pre_process.args.get("Name_Type", (None, ))[0]
@@ -959,23 +967,35 @@ class ride :
                     return CommandResult(False, s, "部分实体不满足坐骑 %s 的乘坐条件" % ride_entity,
                     [context]).set_affected_entities(ride_list)
 
-        success_list, faild_list, affected_list = [], [], []
+        success_list, faild_list, moved_list = [], [], []
         for rider in rider_list :
             if not ride_comp.can_add_rider(rider) : faild_list.append(str(rider)) ; continue             # 座位 / 族类不满足
             if rider.Dimension is not ride_entity.Dimension :faild_list.append(str(rider)) ; continue    # 跨维度不能骑乘
 
-            if "teleport_ride" == tp_mode :            # 坐骑传送到乘客位置
+            if "teleport_ride" == tp_mode :            # 坐骑传送到每个乘客的位置
                 EntityDefine.__detach_from_world__(ride_entity)
                 for index in range(3) : ride_entity.Pos[index] = np.float32(rider.Pos[index])
                 EntityDefine.__attach_to_world__(ride_entity)
+                moved_list.append(ride_entity)
+            else :                                     # teleport_rider：乘客传送到坐骑的位置
+                moved_list.append(rider)
             ride_comp.add_rider(rider) 
             success_list.append(str(rider))
-            affected_list.append(rider)
 
         msg_list = []
         if success_list : msg_list.append("以下实体成功骑上了 %s:\n%s" % (ride_entity, ", ".join(success_list)))
         if faild_list : msg_list.append("以下实体无法骑上 %s:\n%s" % (ride_entity, ", ".join(faild_list)))
-        return CommandResult(bool(success_list), s, "\n".join(msg_list), [context]).set_affected_entities(ride_list + affected_list)
+        result = CommandResult(bool(success_list), s, "\n".join(msg_list), [context])
+
+        if "teleport_rider" == tp_mode :
+            result.set_affected_entities(ride_list).set_affected_entities(moved_list, 4, 
+            [CommandContext.DIMENSION_ID_MAP.get(ride_list[0].Dimension.Identifier, 0),
+            float(ride_entity.Pos[0]), float(ride_entity.Pos[1]), float(ride_entity.Pos[2])])
+        else :
+            result.set_affected_entities(rider_list).set_affected_entities(ride_list, 4, 
+            [CommandContext.DIMENSION_ID_MAP.get(ride_list[0].Dimension.Identifier, 0),
+            float(rider_list[0].Pos[0]), float(rider_list[0].Pos[1]), float(rider_list[0].Pos[2])])
+        return result
 
     @classmethod
     def stop_riding(cls, context:CommandContext, game:MinecraftSimulator, s:str, entity_get:SelectorCallFunction) :
@@ -1032,12 +1052,13 @@ class ride :
 
             if ride_comp.add_rider(new_entity) :
                 success_list.append(str(entity)) ; affected_list.append(new_entity)
-            else : new_entity.remove() ; faild_list.append(str(entity))
+            else : faild_list.append(str(entity))
 
         msg_list = []
         if success_list : msg_list.append("以下实体成功召唤了乘骑者:\n" + ", ".join(success_list))
         if faild_list : msg_list.append("以下实体无法召唤乘骑者:\n" + ", ".join(faild_list))
-        return CommandResult(bool(success_list), s, "\n".join(msg_list), [context]).set_affected_entities(entity_list + affected_list)
+        return CommandResult(bool(success_list), s, "\n".join(msg_list), [context]).\
+            set_affected_entities(entity_list).set_affected_entities(affected_list, 2)
 
     @classmethod
     def summon_ride(cls, context:CommandContext, game:MinecraftSimulator, s:str, entity_get:SelectorCallFunction,
@@ -1060,14 +1081,15 @@ class ride :
 
             ride_comp:EntityDefine.EntityRideableComponent = new_entity.get_component(EntityDefine.EntityRideableComponent)
             if ride_comp is None or not ride_comp.add_rider(entity) :
-                new_entity.remove() ; faild_list.append(str(entity)) ; continue
+                faild_list.append(str(entity)) ; continue
             success_list.append(str(entity)) ; affected_list.append(new_entity)
 
         msg_list = []
         if success_list : msg_list.append("以下实体成功召唤了坐骑:\n" + ", ".join(success_list))
         if faild_list : msg_list.append("以下实体无法召唤坐骑或无法骑上坐骑:\n" + ", ".join(faild_list))
-        return CommandResult(bool(success_list), s, "\n".join(msg_list), [context]).set_affected_entities(entity_list + affected_list)
-############################
+        return CommandResult(bool(success_list), s, "\n".join(msg_list), [context]).\
+            set_affected_entities(entity_list).set_affected_entities(affected_list, 2)
+
 class schedule :
     """
     /schedule on_area_loaded add <坐标1> <坐标2> <函数>
@@ -1075,121 +1097,125 @@ class schedule :
     /schedule on_area_loaded add tickingarea <常加载区域名> <函数>
     /schedule on_area_loaded clear function <函数> | tickingarea <区域名> [函数]
     /schedule clear <函数>
-    /schedule delay add <函数> <时间> [replace|append]
+    /schedule delay add <函数> <时间>[D|S|T] [replace|append]
     /schedule delay clear <函数>
 
-    本模拟器没有函数执行入口（function 命令未注册），也没有区域加载事件，
-    因此把请求记录到模拟器对象上的 ScheduledFunctions 列表（按需新建字段）并给出反馈，
-    clear 分支删除匹配的记录 —— 属于“记录 + 反馈”的模拟实现。
-    偏差：语法树把带单位的时间（5s / 5d）归一化成纯数字并丢掉单位，这里一律按刻处理。
-    函数名只在 GameSource.MCFUNCTIONS 非空时做存在性校验（未加载行为包时为空）。
+    计划由 GameClass.FunctionScheduledManager 保存与执行。
     """
-
-    @staticmethod
-    def __check_function__(_game:MinecraftSimulator, name:str, token_index) :
-        registry = _game.GameSource.MCFUNCTIONS
-        if name in registry or ("%s.mcfunction" % name) in registry : return
-        raise CompileError("不存在的函数：%s" % name, token_index[0], token_index[0])
-
-    @staticmethod
-    def __records__(game:MinecraftSimulator) -> List[dict] :
-        records = getattr(game, "ScheduledFunctions", None)
-        if records is None : records = [] ; game.ScheduledFunctions = records
-        return records
 
     @classmethod
     def __compiler__(cls, _game:MinecraftSimulator, pre_process:CommandPerProcess) :
+        registry = _game.GameSource.MCFUNCTIONS
         command = pre_process.parser_result.command
-        arguments = pre_process.args.get("Argument")[0]
+        args = pre_process.args
+        mode = args.get("Mode", [""])[0]
 
-        if arguments == "on_area_loaded" :
-            if "add" in arguments :
-                if "circle" in arguments :
-                    return functools.partial(cls.add_area, s=command, mode="circle", mcfunc=pre_process.args["Function"][0],
-                        center_get = pre_process.positions[0], end_get=None,
-                        radius = int(pre_process.args["Radius"][0]), tickingarea=None)
-                if "tickingarea" in arguments :
-                    return functools.partial(cls.add_area, s=command, mode="tickingarea", mcfunc=pre_process.args["Function"][0],
-                        center_get = None, end_get=None, radius=None,
-                        tickingarea = Quotation_String_Transfor(pre_process.args["Tickarea_Name"][0]))
-                return functools.partial(cls.add_area, s=command, mode="area", mcfunc=pre_process.args["Function"][0],
-                    center_get = pre_process.positions[0], end_get=pre_process.positions[1], radius=None, tickingarea=None)
+        if mode == "on_area_loaded" and args.get("AreaLoadMode", [""])[0] == "add" :
+            name = Quotation_String_Transfor(args["Function"][0])
+            token_index = pre_process.args_token_index["Function"][0]
+            if name not in registry : raise CompileError("不存在的函数：%s" % name, token_index[0], token_index[0])
+            area_type = args.get("AreaType", [""])[0]
+            if area_type == "circle" : return functools.partial(cls.add_area, s=command, mode="circle", 
+                mcfunc=name, center_get=pre_process.positions[0], end_get=None, radius=args["Radius"][0], 
+                tickingarea=None)
+            if area_type == "tickingarea" : return functools.partial(cls.add_area, s=command, 
+                mode="tickingarea", mcfunc=name, center_get=None, end_get=None, radius=None,
+                tickingarea=Quotation_String_Transfor(args["Tickarea_Name"][0]))
+            return functools.partial(cls.add_area, s=command, mode="area", mcfunc=name,
+                center_get=pre_process.positions[0], end_get=pre_process.positions[1],
+                radius=None, tickingarea=None)
 
-            if "function" in arguments :
-                name = Quotation_String_Transfor(pre_process.args["Name_Filepath"][0])
-                return functools.partial(cls.clear, s=command, mode="function", mcfunc=name, tickingarea=None)
-            if "tickingarea" in arguments :
-                tickingarea = Quotation_String_Transfor(pre_process.args["Tickingarea_Name"][0])
-                raw_name = pre_process.args.get("Name_Filepath", (None, ))[0]
-                name = Quotation_String_Transfor(raw_name) if raw_name is not None else None
-                return functools.partial(cls.clear, s=command, mode="tickingarea", mcfunc=name, tickingarea=tickingarea)
-            raise CompileError("未知的 schedule on_area_loaded 子命令")
+        if mode == "on_area_loaded" and args.get("AreaLoadMode", [""])[0] == "clear" and \
+        args.get("Argument", [""])[0] == "function" :
+            name = Quotation_String_Transfor(args["Function"][0])
+            token_index = pre_process.args_token_index["Function"][0]
+            if name not in registry : raise CompileError("不存在的函数：%s" % name, token_index[0], token_index[0])
+            return functools.partial(cls.clear, s=command, mode="function", mcfunc=name, tickingarea=None)
+            
+        if mode == "on_area_loaded" and args.get("AreaLoadMode", [""])[0] == "clear" and \
+        args.get("Argument", [""])[0] == "tickingarea" :
+            tickingarea = Quotation_String_Transfor(args["Tickingarea_Name"][0])
+            name = args.get("Function", (None, ))[0]
+            if name is not None :
+                token_index = pre_process.args_token_index["Function"][0]
+                if name not in registry : raise CompileError("不存在的函数：%s" % name, token_index[0], token_index[0])
+            return functools.partial(cls.clear, s=command, mode="tickingarea", tickingarea=tickingarea,
+                mcfunc=Quotation_String_Transfor(name) if name is not None else None)
 
-        if "clear" in arguments :
-            name = Quotation_String_Transfor(pre_process.args["Name_Filepath"][0])
-            return functools.partial(cls.clear, s=command, mode="all", mcfunc=name, tickingarea=None)
+        if mode == "delay" and args.get("Argument", [""])[0] == "add" :
+            name = Quotation_String_Transfor(args["Function"][0])
+            token_index = pre_process.args_token_index["Function"][0]
+            if name not in registry : raise CompileError("不存在的函数：%s" % name, token_index[0], token_index[0])
+            time_token = pre_process.parser_result.tokens[pre_process.args_token_index["Time"][0][0]]
+            raw_time = command[time_token["start"]:time_token["end"]]
+            return functools.partial(cls.add_delay, s=command, mcfunc=name,
+                time=args["Time"][0], unit=raw_time[-1] if raw_time[-1].isalpha() else "t",
+                replace=args.get("Modify_Type", ("replace", ))[0] == "replace")
 
-        if "delay" in arguments :
-            name = Quotation_String_Transfor(pre_process.args["Name_Filepath"][0])
-            if "add" in arguments :
-                cls.__check_function__(_game, name, pre_process.args_token_index["Name_Filepath"][0])
-                return functools.partial(cls.add_delay, s=command, mcfunc=name,
-                    time = int(pre_process.args["Time"][0]),
-                    replace = pre_process.args.get("Modify_Type", ("replace", ))[0] == "replace")
+        if mode == "delay" and args.get("Argument", [""])[0] == "clear" :
+            name = Quotation_String_Transfor(args["Function"][0])
+            token_index = pre_process.args_token_index["Function"][0]
+            if name not in registry : raise CompileError("不存在的函数：%s" % name, token_index[0], token_index[0])
             return functools.partial(cls.clear, s=command, mode="delay", mcfunc=name, tickingarea=None)
 
-        raise CompileError("未知的 schedule 子命令")
+        if mode == "clear" :
+            name = Quotation_String_Transfor(args["Function"][0])
+            token_index = pre_process.args_token_index["Function"][0]
+            if name not in registry : raise CompileError("不存在的函数：%s" % name, token_index[0], token_index[0])
+            return functools.partial(cls.clear, s=command, mode="all", mcfunc=name, tickingarea=None)
 
     @classmethod
     def add_area(cls, context:CommandContext, game:MinecraftSimulator, s:str, mode:str, mcfunc:str,
-                 center_get:PosCallFunction=None, end_get:PosCallFunction=None, radius:int=None, tickingarea:str=None) :
-        if mode == "area" :
-            start_pos = [math.floor(i) for i in center_get(context)]
-            end_pos = [math.floor(i) for i in end_get(context)]
-            detail = "区域 %s ~ %s" % (tuple(start_pos), tuple(end_pos))
-        elif mode == "circle" :
-            center = [math.floor(i) for i in center_get(context)]
-            detail = "圆形区域 中心%s 半径%s（最多4个区块）" % (tuple(center), radius)
-        else :
+            center_get:PosCallFunction=None, end_get:PosCallFunction=None, radius:int=None, tickingarea:str=None) :
+        manager = game.FunctionScheduled
+        if mode == "tickingarea" :
+            result = manager.add_tickingarea(mcfunc, context, tickingarea)
             detail = "常加载区域 %s" % tickingarea
-
-        cls.__records__(game).append({"mode":"on_area_loaded", "func":mcfunc, "detail":detail,
-            "tickingarea":tickingarea})
-        temp = string.Template("已将$func函数放入队列中等待执行（$detail）").substitute(func=mcfunc, detail=detail)
-        return CommandResult(True, s, temp, [context])
+            if isinstance(result, CommandResult) : 
+                result.output = "[/schedule立刻执行]" + result.output
+                return result
+        else :
+            center = [math.floor(i) for i in center_get(context)]
+            if mode == "circle" :
+                result = manager.add_circle(mcfunc, context, center, radius)
+                detail = "中心%s 半径%s个区块" % (tuple(center), radius)
+                if isinstance(result, CommandResult) : 
+                    result.output = "[/schedule立刻执行]" + result.output
+                    return result
+            else :
+                end = [math.floor(i) for i in end_get(context)]
+                result = manager.add_area(mcfunc, context, center, end)
+                detail = "区域 %s ~ %s" % (tuple(center), tuple(end))
+                if isinstance(result, CommandResult) : 
+                    result.output = "[/schedule立刻执行]" + result.output
+                    return result
+        return CommandResult(True, s, "已将%s函数放入队列中等待执行（%s）" % (mcfunc, detail), [context])
 
     @classmethod
     def add_delay(cls, context:CommandContext, game:MinecraftSimulator, s:str, mcfunc:str, time:int,
-                  replace:bool=False) :
-        records = cls.__records__(game)
-        if replace :
-            for index in range(len(records) - 1, -1, -1) :
-                if records[index]["mode"] == "delay" and records[index]["func"] == mcfunc : records.pop(index)
-        records.append({"mode":"delay", "func":mcfunc, "detail":"%s刻后执行" % time, "tickingarea":None})
-        temp = string.Template("已将$func函数放入队列中等待执行（$detail）").substitute(func=mcfunc, detail="%s刻后" % time)
-        return CommandResult(True, s, temp, [context])
+            unit:str="t", replace:bool=True) :
+        result = game.FunctionScheduled.add_delay(mcfunc, time, unit, replace)
+        if isinstance(result, CommandResult) : 
+            result.output = "[/schedule立刻执行]" + result.output
+            return result
+        return CommandResult(True, s, "已将%s函数放入队列中等待执行（%s刻后）" % (mcfunc, result), [context])
 
     @classmethod
     def clear(cls, context:CommandContext, game:MinecraftSimulator, s:str, mode:str, mcfunc:str=None,
               tickingarea:str=None) :
-        records = cls.__records__(game)
-        removed = 0
-        for index in range(len(records) - 1, -1, -1) :
-            record = records[index]
-            if mode == "function" and record["mode"] != "on_area_loaded" : continue
-            if mode == "tickingarea" and record.get("tickingarea") != tickingarea : continue
-            if mode == "delay" and record["mode"] != "delay" : continue
-            if mcfunc is not None and record["func"] != mcfunc : continue
-            records.pop(index) ; removed += 1
-
-        temp = string.Template("删除了 $count 个队列函数").substitute(count=removed)
-        return CommandResult(removed > 0, s, temp, [context])
+        manager = game.FunctionScheduled
+        if mode == "function" : removed = manager.clear_area(mcfunc)
+        elif mode == "tickingarea" : removed = manager.clear_tickingarea(tickingarea, mcfunc)
+        elif mode == "delay" : removed = manager.clear_delay(mcfunc)
+        else : removed = manager.clear(mcfunc)
+        return CommandResult(removed > 0, s, "删除了 %s 个队列函数" % removed, [context])
 
 class scoreboard :
     """
     /scoreboard objectives add <名称> dummy [显示名]
-    /scoreboard objectives list | remove <名称>
-    /scoreboard objectives setdisplay <list|sidebar|belowname> [名称] [ascending|descending]
+    /scoreboard objectives list
+    /scoreboard objectives remove <名称>
+    /scoreboard objectives setdisplay <list|sidebar|belowname> [名称]
     /scoreboard players set|add|remove <目标> <计分板> <值>
     /scoreboard players list [目标]
     /scoreboard players reset <目标> [计分板]
@@ -1197,336 +1223,331 @@ class scoreboard :
     /scoreboard players test <目标> <计分板> [最小值|*] [最大值|*]
     /scoreboard players operation <目标> <计分板> <操作符> <目标> <计分板>
 
-    MinecraftWorld.Scoreboard（ScoreboardManager / ScoreboardObjective）在现有代码里不可用：
-    ScoreboardObjective.__init__ 会因为 __getattribute__ 在 IsValid 赋值前读取它而必然抛
-    AttributeError，ScoreboardManager.__iter__ 返回 dict_values（iter() 会报 TypeError），
-    add_objective 因此无法成功。所以本类改为把计分板状态记录在模拟器对象上
-    （game.ScoreboardData，按需新建字段），行为按原版语义实现，属于“记录 + 反馈”的模拟实现。
-    目标可以是选择器、玩家名（假玩家）或 *（全部参与者）。
+    状态全部存放在 MinecraftWorld.Scoreboard（GameClass.world.ScoreboardManager）：
+        add_objective / get_objective / remove_objective / modify_display_slot
+        register_identity / get_all_participants
+        ScoreboardObjective.get_score / set_score / clear_score
+    <目标> 按 token 出现顺序解析成三种来源：
+        *          → 所有已有目标
+        @p/@a/@e…  → 选择器
+        名字        → 在线玩家优先，否则按假玩家登记
     """
 
-    DISPLAY_SLOT = {"list":"list", "sidebar":"sidebar", "belowname":"below_name"}
+    INT32_MIN = -2147483648
+    INT32_MAX = 2147483647
 
+    # ───────────────────── 目标解析 ─────────────────────
     @staticmethod
-    def __state__(game:MinecraftSimulator) -> dict :
-        state = getattr(game, "ScoreboardData", None)
-        if state is None :
-            state = {"objectives": {}, "display": {}, "participants": {}}
-            game.ScoreboardData = state
-        return state
-
-    @staticmethod
-    def __entity_sources__(pre_process:CommandPerProcess) -> List[Tuple[str, object]] :
-        """按 token 顺序还原目标来源：("star", None) / ("name", 玩家名) / ("selector", 选择器函数)。"""
+    def __entity_sources__(pre_process:CommandPerProcess) :
+        """按 token 出现顺序把 <目标> 解析成来源描述"""
         from .selector import RunTime_Selector_Name
-        item_list = []
+        items:List[Tuple[int, Tuple[str, SelectorCallFunction]]] = []
         for token_index, func in zip(pre_process.selectors_token_index, pre_process.selectors) :
-            if getattr(func, "func", None) is RunTime_Selector_Name :
-                item_list.append((token_index[0], ("name", func.keywords.get("name", ""))))
-            else :
-                item_list.append((token_index[0], ("selector", func)))
+            if isinstance(func, functools.partial) and func.func is RunTime_Selector_Name :
+                items.append((token_index[0], ("name", func.keywords.get("name"))))
+            else : items.append((token_index[0], ("selector", func)))
         for token_index in pre_process.args_token_index.get("Objective_Name", ()) :
-            item_list.append((token_index[0], ("star", None)))
-        item_list.sort(key=lambda item:item[0])
-        return [item[1] for item in item_list]
+            items.append((token_index[0], ("star", "*")))
+        items.sort(key = lambda item : item[0])          # ← 关键：按下标排序
+        return [source for _, source in items]
 
+    @classmethod
+    def __resolve__(cls, context:CommandContext, game:MinecraftSimulator, source) :
+        """单个来源 → [(ScoreboardIdentity, 实体或 None), ...]"""
+        manager = game.MinecraftWorld.Scoreboard
+        kind, payload = source
+
+        if kind == "star" :
+            return [(identity, None) for identity in manager.get_all_participants()]
+
+        if kind == "name" :
+            for player in game.OnlinePlayer :
+                if getattr(player, "CustomName", None) == payload :
+                    return [(player.ScoreboardIdentity, player)]
+            identity = manager.register_identity(payload)
+            return [(identity, None)]
+
+        pairs = []
+        for entity in payload(context, game) :
+            pairs.append((entity.ScoreboardIdentity, entity))
+        return pairs
+
+    @classmethod
+    def __test_overflow__(cls, v1:int, operat:Literal["+", "-", "*", "="], v2:int) -> Tuple[bool, int] :
+        """(是否溢出, 结果)；溢出时结果取 v1（保持旧值不变）"""
+        if operat == "+" : value = int(v1) + int(v2)
+        elif operat == "-" : value = int(v1) - int(v2)
+        elif operat == "*" : value = int(v1) * int(v2)
+        else : value = int(v2)
+        if cls.INT32_MIN <= value <= cls.INT32_MAX : return False, value
+        return True, v1
+
+    # ───────────────────── 编译 ─────────────────────
     @classmethod
     def __compiler__(cls, _game:MinecraftSimulator, pre_process:CommandPerProcess) :
         command = pre_process.parser_result.command
-        arguments = list(pre_process.args.get("Argument", []))
+        arguments = pre_process.args.get("Argument", [])
         mode = arguments[0] if arguments else None
         sub = arguments[1] if len(arguments) > 1 else None
 
-        if mode == "objectives" :
-            if sub == "add" :
-                name = Quotation_String_Transfor(pre_process.args["Scoreboard_Name"][0])
-                display_name = Quotation_String_Transfor(pre_process.args["Scoreboard_Display_Name"][0]) \
-                    if "Scoreboard_Display_Name" in pre_process.args else name
-                return functools.partial(cls.obj_add, s=command, scoreboard_name=name, display_name=display_name)
-            if sub == "list" :
-                return functools.partial(cls.obj_list, s=command)
-            if sub == "remove" :
-                name = Quotation_String_Transfor(pre_process.args["Scoreboard_Name"][0])
-                return functools.partial(cls.obj_remove, s=command, scoreboard_name=name)
-            if sub == "setdisplay" :
-                show_type = pre_process.args["Show_Type"][0]
-                name = Quotation_String_Transfor(pre_process.args["Scoreboard_Name"][0]) \
-                    if "Scoreboard_Name" in pre_process.args else None
-                return functools.partial(cls.obj_display, s=command, display_id=show_type, scoreboard_name=name,
-                    sort = pre_process.args.get("Sort", (None, ))[0])
-            raise CompileError("未知的 scoreboard objectives 子命令")
+        if mode == "objectives" and sub == "add" :
+            name = Quotation_String_Transfor(pre_process.args["Scoreboard_Name"][0])
+            display_name = Quotation_String_Transfor(pre_process.args["Scoreboard_Display_Name"][0]) \
+                if "Scoreboard_Display_Name" in pre_process.args else name
+            return functools.partial(cls.obj_add, s=command, scoreboard_name=name, display_name=display_name)
+        if mode == "objectives" and sub == "list" :
+            return functools.partial(cls.obj_list, s=command)
+        if mode == "objectives" and sub == "remove" :
+            name = Quotation_String_Transfor(pre_process.args["Scoreboard_Name"][0])
+            return functools.partial(cls.obj_remove, s=command, scoreboard_name=name)
+        if mode == "objectives" and sub == "setdisplay" :
+            show_type = pre_process.args["Show_Type"][0]
+            name = Quotation_String_Transfor(pre_process.args["Scoreboard_Name"][0]) \
+                if "Scoreboard_Name" in pre_process.args else None
+            return functools.partial(cls.obj_display, s=command, display_id=show_type, scoreboard_name=name)
 
-        if mode != "players" : raise CompileError("未知的 scoreboard 子命令")
         sources = cls.__entity_sources__(pre_process)
-
-        if sub in ("set", "add", "remove") :
-            return functools.partial(cls.score_set, s=command, mode=sub, sources=sources,
+        if mode == "players" and sub in {"set", "add", "remove"} :
+            return functools.partial(cls.score_set, s=command, mode=sub, source=sources[0],
                 scb = Quotation_String_Transfor(pre_process.args["Scoreboard_Name"][0]),
                 value = int(pre_process.args["Count"][0]))
-
-        if sub == "list" :
+        if mode == "players" and sub == "list" :
             return functools.partial(cls.score_list, s=command, sources=sources)
-
-        if sub == "reset" :
+        if mode == "players" and sub == "reset" :
             scb = Quotation_String_Transfor(pre_process.args["Scoreboard_Name"][0]) \
                 if "Scoreboard_Name" in pre_process.args else None
-            return functools.partial(cls.score_reset, s=command, sources=sources, scb=scb)
-
-        if sub == "random" :
+            return functools.partial(cls.score_reset, s=command, source=sources[0], scb=scb)
+        if mode == "players" and sub == "random" :
             scb = Quotation_String_Transfor(pre_process.args["Scoreboard_Name"][0])
             min1, max1 = int(pre_process.args["min"][0]), int(pre_process.args["max"][0])
-            if min1 >= max1 :
+            if min1 > max1 :
                 token_index = pre_process.args_token_index["min"][0]
                 raise CompileError("随机数下限值必须小于上限值", token_index[0], token_index[0])
-            return functools.partial(cls.score_random, s=command, sources=sources, scb=scb, min1=min1, max1=max1)
-
-        if sub == "test" :
+            return functools.partial(cls.score_random, s=command, source=sources[0], scb=scb, min1=min1, max1=max1)
+        if mode == "players" and sub == "test" :
             scb = Quotation_String_Transfor(pre_process.args["Scoreboard_Name"][0])
             raw_min = pre_process.args.get("min", ("*", ))[0]
             raw_max = pre_process.args.get("max", ("*", ))[0]
-            min1 = -2147483648 if raw_min == "*" else int(raw_min)
-            max1 = 2147483647 if raw_max == "*" else int(raw_max)
+            min1 = cls.INT32_MIN if raw_min == "*" else int(raw_min)
+            max1 = cls.INT32_MAX if raw_max == "*" else int(raw_max)
             if min1 > max1 :
                 token_index = pre_process.args_token_index.get("min", pre_process.args_token_index["Scoreboard_Name"])[0]
                 raise CompileError("比较下限值不能大于上限值", token_index[0], token_index[0])
-            return functools.partial(cls.score_test, s=command, sources=sources, scb=scb, min1=min1, max1=max1)
-
-        if sub == "operation" :
+            return functools.partial(cls.score_test, s=command, source=sources[0], scb=scb, min1=min1, max1=max1)
+        if mode == "players" and sub == "operation" :
             scb_list = [Quotation_String_Transfor(i) for i in pre_process.args["Scoreboard_Name"]]
-            if len(scb_list) < 2 : raise CompileError("scoreboard players operation 需要两个计分板名")
-            if len(sources) < 2 : raise CompileError("scoreboard players operation 需要两个目标")
             return functools.partial(cls.score_operation, s=command, mode=pre_process.args["Operate"][0],
-                sources1=[sources[0]], sources2=[sources[1]], scb1=scb_list[0], scb2=scb_list[1])
+                source1=sources[0], source2=sources[1], scb1=scb_list[0], scb2=scb_list[1])
 
-        raise CompileError("未知的 scoreboard players 子命令")
-
-    @staticmethod
-    def __register__(state:dict, token, display_name:str) :
-        state["participants"][token] = display_name
-
-    @classmethod
-    def __resolve__(cls, context:CommandContext, game:MinecraftSimulator, source) -> List[Tuple[object, str, Entity]] :
-        state = cls.__state__(game)
-        kind, value = source
-        if kind == "star" :
-            return [(token, state["participants"][token], None) for token in list(state["participants"])]
-        if kind == "name" :
-            token = ("name", value)
-            cls.__register__(state, token, value)
-            return [(token, str(value), None)]
-
-        result = []
-        for entity in value(context, game) :
-            token = ("entity", entity.UniqueID)
-            cls.__register__(state, token, str(entity))
-            result.append((token, str(entity), entity))
-        return result
-
-    @staticmethod
-    def __affected__(pairs:List[Tuple[object, str, Entity]]) -> List[Entity] :
-        return [entity for _, _, entity in pairs if isinstance(entity, Entity)]
-
-    @staticmethod
-    def __objective__(state:dict, name:str) :
-        return state["objectives"].get(name)
-
+    # ───────────────────── objectives ─────────────────────
     @classmethod
     def obj_add(cls, context:CommandContext, game:MinecraftSimulator, s:str, scoreboard_name:str, display_name:str) :
-        state = cls.__state__(game)
-        if scoreboard_name in state["objectives"] :
+        manager = game.MinecraftWorld.Scoreboard
+        if manager.add_objective(scoreboard_name, "dummy", display_name) is None :
             return CommandResult(False, s, "已存在计分板 %s" % scoreboard_name, [context])
 
-        state["objectives"][scoreboard_name] = {"criteria":"dummy", "display":display_name, "scores":{}}
-        temp = string.Template("添加了新的计分板$name（准则dummy，显示名$display）").substitute(
+        temp = string.Template("添加了新的计分板$name（显示名：$display）").substitute(
             name = scoreboard_name, display = display_name)
         return CommandResult(True, s, temp, [context])
 
     @classmethod
     def obj_list(cls, context:CommandContext, game:MinecraftSimulator, s:str) :
-        state = cls.__state__(game)
-        line_list = ["%s 的准则为 %s, 显示为 %s" % (name, data["criteria"], data["display"])
-                     for name, data in state["objectives"].items()]
+        manager = game.MinecraftWorld.Scoreboard
+        line_list = ["%s 的准则为 %s, 显示为 %s" % (obj.Identifier, obj.Criteria, obj.DisplayName) for obj in manager]
         temp = string.Template("$count个存在的计分板$new_line$scbs").substitute(
             count = len(line_list), new_line = "\n" if line_list else "", scbs = "\n".join(line_list))
         return CommandResult(True, s, temp, [context])
 
     @classmethod
     def obj_remove(cls, context:CommandContext, game:MinecraftSimulator, s:str, scoreboard_name:str) :
-        state = cls.__state__(game)
-        if scoreboard_name not in state["objectives"] :
+        manager = game.MinecraftWorld.Scoreboard
+        if not manager.remove_objective(scoreboard_name) :
             return CommandResult(False, s, "不存在计分板 %s" % scoreboard_name, [context])
 
-        del state["objectives"][scoreboard_name]
-        for slot_name, display_name in list(state["display"].items()) :
-            if display_name == scoreboard_name : state["display"][slot_name] = None
-        temp = string.Template("删除了计分板$name").substitute(name=scoreboard_name)
+        temp = string.Template("删除了计分板$name").substitute(name = scoreboard_name)
         return CommandResult(True, s, temp, [context])
 
     @classmethod
     def obj_display(cls, context:CommandContext, game:MinecraftSimulator, s:str, display_id:str,
-                    scoreboard_name:str=None, sort:str=None) :
-        state = cls.__state__(game)
-        slot_name = cls.DISPLAY_SLOT[display_id]
-        if scoreboard_name is not None and scoreboard_name not in state["objectives"] :
+            scoreboard_name:str=None) :
+        manager = game.MinecraftWorld.Scoreboard
+        if scoreboard_name is not None and manager.get_objective(scoreboard_name) is None :
             return CommandResult(False, s, "不存在计分板 %s" % scoreboard_name, [context])
 
-        state["display"][slot_name] = scoreboard_name
+        manager.modify_display_slot(display_id, scoreboard_name)
         if scoreboard_name is None :
-            temp = string.Template("删除了$display位置显示的计分板").substitute(display=display_id)
-        else :
-            temp = string.Template("设置了$display位置显示的计分板为$name$sort_text").substitute(
-                display = display_id, name = scoreboard_name,
-                sort_text = "（排序参数 %s 在本模拟器中无效果）" % sort if sort is not None else "")
+            temp = string.Template("删除了$display位置显示的计分板").substitute(display = display_id)
+        else : temp = string.Template("设置了$display位置的计分板为$name").substitute(
+            display = display_id, name = scoreboard_name)
         return CommandResult(True, s, temp, [context])
 
+    # ───────────────────── players ─────────────────────
     @classmethod
-    def score_set(cls, context:CommandContext, game:MinecraftSimulator, s:str, mode:str, sources, scb:str, value:int) :
-        state = cls.__state__(game)
-        objective = cls.__objective__(state, scb)
+    def score_set(cls, context:CommandContext, game:MinecraftSimulator, s:str, mode:str, source, scb:str, value:int) :
+        objective = game.MinecraftWorld.Scoreboard.get_objective(scb)
         if objective is None : return CommandResult(False, s, "不存在计分板 %s" % scb, [context])
 
-        pairs = []
-        for source in sources : pairs.extend(cls.__resolve__(context, game, source))
-        if not pairs : return CommandResult(False, s, "没有匹配的计分板参与者", [context])
+        pairs = cls.__resolve__(context, game, source)
+        if not pairs : return CommandResult(False, s, "没有匹配的追踪目标", [context])
 
-        line_list = []
-        for token, display_name, _ in pairs :
-            old_value = objective["scores"].get(token, 0)
-            if mode == "set" : new_value = value
-            elif mode == "add" : new_value = old_value + value
-            else : new_value = old_value - value
-            objective["scores"][token] = new_value
-            line_list.append("%s: %s -> %s" % (display_name, old_value, new_value))
+        line_list, success = [], 0
+        operat = "=" if mode == "set" else ("+" if mode == "add" else "-")
+        for identity, _ in pairs :
+            old_value = objective.get_score(identity)
+            old_value = 0 if old_value is None else int(old_value)
+            overflow, new_value = cls.__test_overflow__(old_value, operat, value)
+            if not overflow :
+                objective.set_score(identity, new_value) ; success += 1
+                line_list.append("%s: %s -> %s" % (identity.DisplayName, old_value, new_value))
+            else : line_list.append("%s: %s (溢出未修改)" % (identity.DisplayName, old_value))
 
-        temp = string.Template("设置了以下参与者的分数：\n$text").substitute(text="\n".join(line_list))
-        return CommandResult(True, s, temp, [context]).set_affected_entities(cls.__affected__(pairs))
+        temp = string.Template("设置了以下目标的分数：\n$text").substitute(text = "\n".join(line_list))
+        return CommandResult(bool(success), s, temp, [context]).set_affected_entities(
+            [entity for _, entity in pairs if isinstance(entity, Entity)])
 
     @classmethod
     def score_list(cls, context:CommandContext, game:MinecraftSimulator, s:str, sources) :
-        state = cls.__state__(game)
-        pairs = []
-        for source in sources : pairs.extend(cls.__resolve__(context, game, source))
-        if not pairs and not sources :
-            pairs = [(token, state["participants"][token], None) for token in state["participants"]]
-        if not pairs : return CommandResult(False, s, "没有匹配的计分板参与者", [context])
+        manager = game.MinecraftWorld.Scoreboard
+        if sources : pairs = cls.__resolve__(context, game, sources[0])
+        else : pairs = [(identity, None) for identity in manager.get_all_participants()]
+        if not pairs : return CommandResult(False, s, "没有匹配的追踪目标", [context])
 
         line_list = []
-        for token, display_name, _ in pairs :
+        for identity, _ in pairs :
             score_list = []
-            for name, objective in state["objectives"].items() :
-                if token not in objective["scores"] : continue
-                score_list.append("%s -> %s" % (name, objective["scores"][token]))
-            text = ", ".join(score_list) if score_list else "没有任何计分板计分"
-            line_list.append("实体 %s 有以下计分板计分：\n%s" % (display_name, text))
+            for objective in manager :
+                score = objective.get_score(identity)
+                if score is None : continue
+                score_list.append("%s -> %s" % (objective.Identifier, int(score)))
+            text = "\n".join(score_list) if score_list else "没有任何计分板计分"
+            line_list.append("目标 %s 有以下计分板计分：\n%s" % (identity.DisplayName, text))
 
-        temp = string.Template("$text").substitute(text="\n\n".join(line_list))
-        return CommandResult(True, s, temp, [context]).set_affected_entities(cls.__affected__(pairs))
+        temp = string.Template("$text").substitute(text = "\n\n".join(line_list))
+        return CommandResult(True, s, temp, [context]).set_affected_entities(
+            [entity for _, entity in pairs if isinstance(entity, Entity)])
 
     @classmethod
-    def score_reset(cls, context:CommandContext, game:MinecraftSimulator, s:str, sources, scb:str=None) :
-        state = cls.__state__(game)
-        if scb is not None and cls.__objective__(state, scb) is None :
-            return CommandResult(False, s, "不存在计分板 %s" % scb, [context])
+    def score_reset(cls, context:CommandContext, game:MinecraftSimulator, s:str, source, scb:str=None) :
+        manager = game.MinecraftWorld.Scoreboard
+        if scb is not None :
+            objective = manager.get_objective(scb)
+            if objective is None : return CommandResult(False, s, "不存在计分板 %s" % scb, [context])
+        else : objective = scb
 
-        pairs = []
-        for source in sources : pairs.extend(cls.__resolve__(context, game, source))
-        if not pairs : return CommandResult(False, s, "没有匹配的计分板参与者", [context])
+        pairs = cls.__resolve__(context, game, source)
+        if not pairs : return CommandResult(False, s, "没有匹配的追踪目标", [context])
 
-        for token, _, _ in pairs :
+        for identity, _ in pairs :
             if scb is None :
-                for objective in state["objectives"].values() : objective["scores"].pop(token, None)
-            else : cls.__objective__(state, scb)["scores"].pop(token, None)
+                for each in manager : each.clear_score(identity)
+            else : objective.clear_score(identity)
 
-        temp = string.Template("已重置以下参与者的分数：\n$entity").substitute(
-            entity = ", ".join(display_name for _, display_name, _ in pairs))
-        return CommandResult(True, s, temp, [context]).set_affected_entities(cls.__affected__(pairs))
+        temp = string.Template("已重置以下目标的分数：\n$entity").substitute(
+            entity = ", ".join(identity.DisplayName for identity, _ in pairs))
+        return CommandResult(True, s, temp, [context]).set_affected_entities(
+            [entity for _, entity in pairs if isinstance(entity, Entity)])
 
     @classmethod
-    def score_random(cls, context:CommandContext, game:MinecraftSimulator, s:str, sources, scb:str,
-                     min1:int, max1:int) :
-        state = cls.__state__(game)
-        objective = cls.__objective__(state, scb)
+    def score_random(cls, context:CommandContext, game:MinecraftSimulator, s:str, source, scb:str,
+            min1:int, max1:int) :
+        objective = game.MinecraftWorld.Scoreboard.get_objective(scb)
         if objective is None : return CommandResult(False, s, "不存在计分板 %s" % scb, [context])
 
-        pairs = []
-        for source in sources : pairs.extend(cls.__resolve__(context, game, source))
-        if not pairs : return CommandResult(False, s, "没有匹配的计分板参与者", [context])
+        pairs = cls.__resolve__(context, game, source)
+        if not pairs : return CommandResult(False, s, "没有匹配的追踪目标", [context])
 
         line_list = []
-        for token, display_name, _ in pairs :
+        for identity, _ in pairs :
             value = random.randint(min1, max1)
-            objective["scores"][token] = value
-            line_list.append("%s -> %s" % (display_name, value))
+            objective.set_score(identity, value)
+            line_list.append("%s -> %s" % (identity.DisplayName, value))
 
-        temp = string.Template("设置了以下参与者的分数：\n$text").substitute(text="\n".join(line_list))
-        return CommandResult(True, s, temp, [context]).set_affected_entities(cls.__affected__(pairs))
+        temp = string.Template("设置了以下目标的分数：\n$text").substitute(
+            text = "\n".join(line_list) if line_list else "（没有任何目标被修改）")
+        return CommandResult(True, s, temp, [context]).set_affected_entities(
+            [entity for _, entity in pairs if isinstance(entity, Entity)])
 
     @classmethod
-    def score_test(cls, context:CommandContext, game:MinecraftSimulator, s:str, sources, scb:str,
-                   min1:int, max1:int) :
-        state = cls.__state__(game)
-        objective = cls.__objective__(state, scb)
+    def score_test(cls, context:CommandContext, game:MinecraftSimulator, s:str, source, scb:str,
+            min1:int, max1:int) :
+        objective = game.MinecraftWorld.Scoreboard.get_objective(scb)
         if objective is None : return CommandResult(False, s, "不存在计分板 %s" % scb, [context])
 
-        pairs = []
-        for source in sources : pairs.extend(cls.__resolve__(context, game, source))
-        if not pairs : return CommandResult(False, s, "没有匹配的计分板参与者", [context])
+        pairs = cls.__resolve__(context, game, source)
+        if not pairs : return CommandResult(False, s, "没有匹配的追踪目标", [context])
 
         matched = []
-        for token, display_name, entity in pairs :
-            value = objective["scores"].get(token)
-            if value is None or not(min1 <= value <= max1) : continue
-            matched.append((token, display_name, entity))
+        for identity, entity in pairs :
+            value = objective.get_score(identity)
+            if value is None or not (min1 <= int(value) <= max1) : continue
+            matched.append((identity, entity))
 
-        if not matched : return CommandResult(False, s, "没有参与者的分数通过测试", [context])
-        temp = string.Template("以下参与者的分数通过测试：\n$entity").substitute(
-            entity = ", ".join(display_name for _, display_name, _ in matched))
-        return CommandResult(True, s, temp, [context]).set_affected_entities(cls.__affected__(matched))
+        if not matched : return CommandResult(False, s, "没有目标的分数通过测试", [context])
+        temp = string.Template("以下目标的分数通过测试：\n$entity").substitute(
+            entity = ", ".join(identity.DisplayName for identity, _ in matched))
+        return CommandResult(True, s, temp, [context]).set_affected_entities(
+            [entity for _, entity in matched if isinstance(entity, Entity)])
 
     @classmethod
-    def score_operation(cls, context:CommandContext, game:MinecraftSimulator, s:str, mode:str, sources1, sources2,
-                        scb1:str, scb2:str) :
-        state = cls.__state__(game)
-        objective1, objective2 = cls.__objective__(state, scb1), cls.__objective__(state, scb2)
+    def score_operation(cls, context:CommandContext, game:MinecraftSimulator, s:str, mode:str, source1, source2,
+            scb1:str, scb2:str) :
+        manager = game.MinecraftWorld.Scoreboard
+        objective1, objective2 = manager.get_objective(scb1), manager.get_objective(scb2)
         if objective1 is None : return CommandResult(False, s, "不存在计分板 %s" % scb1, [context])
         if objective2 is None : return CommandResult(False, s, "不存在计分板 %s" % scb2, [context])
 
-        pairs1 = []
-        for source in sources1 : pairs1.extend(cls.__resolve__(context, game, source))
-        pairs2 = []
-        for source in sources2 : pairs2.extend(cls.__resolve__(context, game, source))
-        if not pairs1 : return CommandResult(False, s, "没有匹配的计分板参与者", [context])
+        # 两个来源只在命令开始时各解析一次：拿到的是身份列表快照，
+        # 后面的写入不会再触发选择器重新求值（避免"分数变了 → 下一次选择不到"）。
+        pairs1 = cls.__resolve__(context, game, source1)
+        if not pairs1 : return CommandResult(False, s, "没有匹配的赋值追踪目标", [context])
 
-        operand = 0
-        operand_token = None
-        for token, _, _ in pairs2 :
-            if token in objective2["scores"] :
-                operand, operand_token = objective2["scores"][token], token ; break
+        line_list:List[str] = []
+        for identity1, _ in pairs1 :
+            old_value = objective1.get_score(identity1)
+            feedback = {"Old":old_value, "Overflow":False, "New":None}
+            old_value = 0 if old_value is None else old_value.value
+            current = old_value
 
-        line_list = []
-        for token, display_name, _ in pairs1 :
-            current = objective1["scores"].get(token, 0)
-            if mode == "+=" : new_value = current + operand
-            elif mode == "-=" : new_value = current - operand
-            elif mode == "*=" : new_value = current * operand
-            elif mode == "/=" :
-                if operand == 0 : line_list.append("%s: 除数不能为0" % display_name) ; continue
-                new_value = int(current / operand)
-            elif mode == "%=" :
-                if operand == 0 : line_list.append("%s: 取余除数不能为0" % display_name) ; continue
-                new_value = current % operand
-            elif mode == "=" : new_value = operand
-            elif mode == "<" : new_value = min(current, operand)
-            elif mode == ">" : new_value = max(current, operand)
-            else :                                                 # "><" 交换双方分数
-                new_value = operand
-                if operand_token is not None : objective2["scores"][operand_token] = current
-            objective1["scores"][token] = new_value
-            line_list.append("%s -> %s" % (display_name, new_value))
+            pairs2 = cls.__resolve__(context, game, source2)
+            for identity2, _ in pairs2 :
+                operand = objective2.get_score(identity2)
+                if operand is None : continue
+                operand = operand.value
 
-        temp = string.Template("设置了以下参与者的分数：\n$text").substitute(text="\n".join(line_list))
-        return CommandResult(True, s, temp, [context]).set_affected_entities(cls.__affected__(pairs1))
-############################
+                overflow = False
+                if mode == "+=" : overflow, current = cls.__test_overflow__(current, "+", operand)
+                elif mode == "-=" : overflow, current = cls.__test_overflow__(current, "-", operand)
+                elif mode == "*=" : overflow, current = cls.__test_overflow__(current, "*", operand)
+                elif mode == "/=" :
+                    if operand == 0 : continue
+                    current = abs(current) // abs(operand)
+                    if (current < 0) != (operand < 0) : current = -current
+                elif mode == "%=" :
+                    if operand == 0 : continue
+                    quotient = abs(current) // abs(operand)
+                    if (current < 0) != (operand < 0) : quotient = -quotient
+                    current = current - quotient * operand
+                elif mode == "=" : current = operand
+                elif mode == "<" : current = min(current, operand)
+                elif mode == ">" : current = max(current, operand)
+                else : 
+                    current, operand = operand, current
+                    objective2.set_score(identity2, operand)
+            
+                if overflow : feedback["Overflow"] = True ; break
+
+            objective1.set_score(identity1, current)
+            feedback["New"] = current
+
+            old_text = "无分数" if feedback["Old"] is None else str(feedback["Old"])
+            line_list.append("%s: %s -> %s%s" % (identity1.DisplayName, 
+                old_text, feedback["New"], " (溢出)" if feedback["Overflow"] else ""))
+
+        temp = string.Template("设置了以下目标的分数：\n$text").substitute(
+            text = "\n".join(line_list) if line_list else "（没有任何目标被修改）")
+        return CommandResult(True, s, temp, [context]).set_affected_entities(
+            [entity for _, entity in pairs1 if isinstance(entity, Entity)])
+
 class setblock :
     """
     /setblock <坐标> <方块> [方块状态] [replace|keep|destroy]
@@ -1549,13 +1570,15 @@ class setblock :
         from ..GameClass.dimension import UnloadedChunksError, IllegalPositionError
         set_pos = [math.floor(i) for i in pos_get(context)]
 
-        try : count = context.dimension.fill_blocks(set_pos, set_pos, block, mode)
+        _block_idx = context.dimension.Permutations.append(block)
+        try : count, items = context.dimension.fill_blocks(set_pos, set_pos, block, mode)
         except (UnloadedChunksError, IllegalPositionError) as chunk_error :
             return CommandResult(False, s, str(chunk_error), [context])
 
         if count : temp = string.Template("已在$pos放置了指定的方块").substitute(pos = tuple(set_pos))
         else : temp = string.Template("无法在$pos放置指定的方块").substitute(pos = tuple(set_pos))
-        return CommandResult(bool(count), s, temp, [context])
+        return CommandResult(bool(count), s, temp, [context]).set_affected_blocks(
+            (1, set_pos[0], set_pos[1], set_pos[2], _block_idx)).set_affected_entities(items, 2)
 
 class setworldspawn :
     """
@@ -1744,8 +1767,13 @@ class spreadplayers :
             entity.Pos[0] = np.float32(block_x + 0.5)
             entity.Pos[1] = np.float32(landing)
             entity.Pos[2] = np.float32(block_z + 0.5)
-            context.dimension.teleport_entity(entity, (block_x + 0.5, block_z, landing + 0.5), context.dimension)
+            context.dimension.teleport_entity(entity, (block_x + 0.5, landing, block_z + 0.5), context.dimension)
             msg_list.append("%s 的坐标 %s" % (str(entity), tuple(float(i) for i in entity.Pos)))
 
         temp = string.Template("已将下列实体进行散布：\n$msg").substitute(msg="\n".join(msg_list))
-        return CommandResult(True, s, temp, [context]).set_affected_entities(entity_list)
+        result = CommandResult(True, s, temp, [context])
+        dim_id = CommandContext.DIMENSION_ID_MAP.get(context.dimension.Identifier, 0)
+        for entity in entity_list :        # 每个实体的落点不同 → 逐条记录 tp(op 4)
+            result.set_affected_entities([entity], 4,
+                [dim_id, float(entity.Pos[0]), float(entity.Pos[1]), float(entity.Pos[2])])
+        return result

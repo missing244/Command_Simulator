@@ -496,13 +496,15 @@ class clone :
         if volume[0] * volume[1] * volume[2] > cls.MAX_VOLUME :
             return CommandResult(False, s, "区域大小超过%s个方块" % cls.MAX_VOLUME, [context])
 
-        from ..GameClass.dimension import UnloadedChunksError, UnactiveChunksError
+        from ..GameClass.dimension import UnloadedChunksError
         from ..GameClass.dimension import RegionOverlapError, IllegalPositionError
         try : count = context.dimension.clone_blocks(start_pos1, end_pos1, clone_pos1, mask_mode, clone_mode, block_test)
-        except (UnloadedChunksError, UnactiveChunksError, IllegalPositionError, RegionOverlapError) as chunk_error :
+        except (UnloadedChunksError, IllegalPositionError, RegionOverlapError) as chunk_error :
             return CommandResult(False, s, str(chunk_error), [context])
 
-        block_op = ("clone", start_pos1[0], start_pos1[1], start_pos1[2], end_pos1[0], end_pos1[1], end_pos1[2],
+        clone_op = {"replace" : 10, "masked" : 11, "filtered" : 12}.get(mask_mode, 10)
+        if clone_mode == "move" : clone_op += 3
+        block_op = (clone_op, start_pos1[0], start_pos1[1], start_pos1[2], end_pos1[0], end_pos1[1], end_pos1[2],
             clone_pos1[0], clone_pos1[1], clone_pos1[2], __block_op_index__(context.dimension, block_test) 
             if mask_mode == "filtered" else None)
 
@@ -918,10 +920,11 @@ class fill :
         start_pos:PosCallFunction, end_pos:PosCallFunction, block:BlockPermutation=None, 
         fill_mode:str="replace", replace_condition:BlockConditionCall=None) :
 
-        start_pos = tuple(math.floor(i) for i in start_pos(context))
-        end_pos = tuple(math.floor(i) for i in end_pos(context))
+        start_pos = [math.floor(i) for i in start_pos(context)]
+        end_pos = [math.floor(i) for i in end_pos(context)]
         for index in range(3) :
             if start_pos[index] > end_pos[index] : start_pos[index], end_pos[index] = end_pos[index], start_pos[index]
+        start_pos, end_pos = tuple(start_pos), tuple(end_pos)
 
         height = Constants.DIMENSION_INFO[context.dimension.Identifier]["height"]
         if not(height[0] <= start_pos[1] < height[1]) :
@@ -932,17 +935,18 @@ class fill :
         volume = (end_pos[0]-start_pos[0]+1) * (end_pos[1]-start_pos[1]+1) * (end_pos[2]-start_pos[2]+1)
         if volume > cls.MAX_VOLUME : return CommandResult(False, s, "区域大小超过%s个方块" % cls.MAX_VOLUME, [context])
 
-        from ..GameClass.dimension import UnloadedChunksError, UnactiveChunksError, IllegalPositionError
-        try : count = context.dimension.fill_blocks(start_pos, end_pos, block, fill_mode, replace_condition)
-        except (UnloadedChunksError, UnactiveChunksError, IllegalPositionError) as chunk_error :
+        from ..GameClass.dimension import UnloadedChunksError, IllegalPositionError
+        try : count, items = context.dimension.fill_blocks(start_pos, end_pos, block, fill_mode, replace_condition)
+        except (UnloadedChunksError, IllegalPositionError) as chunk_error :
             return CommandResult(False, s, str(chunk_error), [context])
 
-        block_op = ("fill", start_pos[0], start_pos[1], start_pos[2], end_pos[0], end_pos[1], end_pos[2],
+        fill_op = {"destroy" : 2, "hollow" : 3, "keep" : 4, "outline" : 5, "replace" : 6}.get(fill_mode, 6)
+        block_op = (fill_op, start_pos[0], start_pos[1], start_pos[2], end_pos[0], end_pos[1], end_pos[2],
             context.dimension.Permutations.append(block), __block_op_index__(context.dimension, replace_condition))
 
         temp = string.Template("在以下区域填充了$count个方块：\n$start ~ $end").substitute(
             start=tuple(start_pos), end=tuple(end_pos), count=count)
-        return CommandResult(count > 0, s, temp, [context]).set_affected_blocks(block_op)
+        return CommandResult(count > 0, s, temp, [context]).set_affected_blocks(block_op).set_affected_entities(items, 2)
 
 class fog :
     """
@@ -1149,7 +1153,7 @@ class give :
         entity_list:List[Player] = [i for i in entity_get(context, game) if isinstance(i, Player)]
         if not entity_list : return CommandResult(False, s, "无选择器匹配的实体", [context])
 
-        success_list = []
+        success_list, item_entity = [], None
         ItemStack = game.SimulatorModule.ItemStack
         for player in entity_list :
             success_list.append(str(player))
@@ -1166,7 +1170,7 @@ class give :
                 leftover = player.HotBar.add_item(item)
                 if leftover is not None : leftover = player.Inventory.add_item(leftover)
                 if leftover is not None :                      # 背包已满：掉落为物品实体
-                    entity = context.dimension.spawn_entity("minecraft:item", player.Pos, (0, 0))
+                    item_entity = entity = context.dimension.spawn_entity("minecraft:item", player.Pos, (0, 0))
                     item_comp:EntityDefine.EntityItemComponent = entity.get_component(EntityDefine.EntityItemComponent)
                     if item_comp is not None : item_comp.ItemStack = leftover
 
@@ -1174,6 +1178,8 @@ class give :
 
         temp = string.Template("已给予以下玩家 $item * $count：\n$player").substitute(
             item = item_id, count = count, player = ", ".join(success_list))
-        return CommandResult(bool(success_list), s, temp, [context]).set_affected_entities(entity_list)
+        result = CommandResult(bool(success_list), s, temp, [context]).set_affected_entities(entity_list)
+        if item_entity : result.set_affected_entities((item_entity, ), 2)
+        return result
 
 

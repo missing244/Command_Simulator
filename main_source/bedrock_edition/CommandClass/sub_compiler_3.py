@@ -29,54 +29,6 @@ def __facing_angle__(context:CommandContext, game:MinecraftSimulator, facing_get
     if not entity_list : return (None, "没有与目标选择器匹配的目标")
     return (__facing_rotation__(origin, [float(i) for i in entity_list[0].Pos]), None)
 
-def __do_teleport__(dimension:Dimension, entity_list:List[Entity], pos:List[float], rotation:List[float]=None) :
-    """把实体传送到指定维度的坐标（模拟器没有传送接口，直接写实体字段并同步维度的实体缓存）。"""
-    for entity in entity_list :
-        if entity.Dimension is not dimension :
-            old_dimension = entity.Dimension
-            if old_dimension is not None and entity in old_dimension.EntityCache :
-                old_dimension.EntityCache.remove(entity)
-            dimension.EntityCache.append(entity)
-            entity.Dimension = dimension
-        for index in range(3) : entity.Pos[index] = np.float32(pos[index])
-        if rotation is not None :
-            entity.Rotation[0] = np.float32(rotation[0]) ; entity.Rotation[1] = np.float32(rotation[1])
-
-def __summon_entity__(context:CommandContext, game:MinecraftSimulator, entity_id:str, pos:List[float],
-    rotation:List[float]=None, entity_event:str=None, entity_name:str=None) :
-    """
-    生成实体并登记进区块。
-    注：Dimension.spawn_entity 内部用 np.float32 标量去赋值 entity.Rotation，
-        会被 Entity.__setattr__ 的类型检查拒绝（AttributeError），因此这里手动完成等价流程。
-    """
-    dimension = context.dimension
-    if dimension.is_chunk_active(pos) is not True : return None
-
-    entity:Entity = game.SimulatorModule.Entity(entity_id)
-    for index in range(3) : entity.Pos[index] = np.float32(pos[index])
-    if rotation is not None :
-        entity.Rotation[0] = np.float32(rotation[0]) ; entity.Rotation[1] = np.float32(rotation[1])
-    entity.Dimension = dimension
-    if entity_name : entity.CustomName = entity_name
-    if entity_event : entity.trigger_event(entity_event)
-
-    chunk = dimension.__get_chunk__(pos)
-    chunk.Entities.append(entity)
-    dimension.EntityCache.append(entity)
-    return entity
-
-def __target_list__(context:CommandContext, game:MinecraftSimulator, entity_get:SelectorCallFunction) -> List[Entity] :
-    """没有写选择器时以命令执行者为目标。"""
-    if entity_get is not None : return list(entity_get(context, game))
-    return [context.executer] if isinstance(context.executer, Entity) else []
-
-def __result_text__(success_list:List[str], faild_list:List[str], success_text:str, faild_text:str) -> str :
-    success = string.Template("$text:\n$entity")
-    return string.Template("$success$is_line$faild").substitute(
-        success = success.substitute(text=success_text, entity=", ".join(success_list)) if success_list else "",
-        is_line = "\n" if success_list and faild_list else "",
-        faild = success.substitute(text=faild_text, entity=", ".join(faild_list)) if faild_list else "")
-
 
 class scriptevent :
     """
@@ -99,18 +51,25 @@ class scriptevent :
             message=pre_process.args["Message"][0])
 
     def run(context:CommandContext, game:MinecraftSimulator, s:str, message_id:str, message:str) :
-        temp = string.Template("已发送脚本事件（仅模拟）：\n$id -> $msg").substitute(id=message_id, msg=message)
+        temp = string.Template("已发送脚本事件（仅模拟）").substitute()
         return CommandResult(True, s, temp, [context])
 
-# TODO
 class structure :
     """
     /structure save <名称> <起点> <终点> [是否包含实体] [memory|disk] [是否包含方块]
-    /structure load <名称> <起点> [旋转] [镜像] [逐方块|逐层] [动画秒数] [是否包含实体] [是否包含方块]
-                     [是否含水] [完整度] [种子]
+    /structure load <名称> <起点> [旋转] [镜像] [动画模式] [动画秒数]
+        [是否包含实体] [是否包含方块] [是否含水] [完整度] [种子]
     /structure delete <名称>
 
-    结构读写交给 MinecraftSimulator.StructureManage（CommonStructure / .mcstructure 文件）。
+    全部走 MinecraftSimulator.StructureManage 的 API：
+        create_structure / set_structure / get_structure / place_structure / __delitem__
+    记录：
+        * save 写 BlockOP(op 20, 起点, 终点)；
+        * load 写 BlockOP(op 21, 起点, 旋转角度, 镜像码, 名称)，
+          放置出来的实体按 EntityOP(op 2 = summon) 记录。
+    已知限制：
+        * place_structure 不支持动画，animationMode / animationSeconds 被忽略；
+        * waterlogged 与 CommonStructure.contain_index 不处理。
     """
 
     # 与旧实现一致的区域上限（x/z 最多 64 格，y 最多 320 格）
@@ -125,7 +84,8 @@ class structure :
         if model == "save" :
             positions = pre_process.positions
             if len(positions) < 2 : raise CompileError("structure save 需要起点与终点坐标")
-            return functools.partial(cls.save, s=command, name=name, start_pos=positions[0], end_pos=positions[1],
+            return functools.partial(cls.save, s=command, name=name,
+                start_pos=positions[0], end_pos=positions[1],
                 save_mode = pre_process.args.get("Save_Mode", ("memory", ))[0],
                 has_entity = pre_process.args.get("IncludeEntities", ("true", ))[0] == "true",
                 has_block = pre_process.args.get("IncludeBlocks", ("true", ))[0] == "true")
@@ -139,15 +99,14 @@ class structure :
                 mirror = pre_process.args.get("Mirror", ("none", ))[0],
                 has_entity = pre_process.args.get("Include_Entities", ("true", ))[0] == "true",
                 has_block = pre_process.args.get("Include_Blocks", ("true", ))[0] == "true",
-                waterlogged = pre_process.args.get("Waterlogged", ("true", ))[0] == "true",
-                integrity = pre_process.args.get("Integrity", (100.0, ))[0],
+                integrity = float(pre_process.args.get("Integrity", (100.0, ))[0]),
                 seed = Quotation_String_Transfor(seed) if seed is not None else None)
 
         return functools.partial(cls.delete, s=command, name=name)
 
     def save(context:CommandContext, game:MinecraftSimulator, s:str, name:str, start_pos:PosCallFunction,
-             end_pos:PosCallFunction, save_mode:Literal["disk", "memory"]="memory",
-             has_entity:bool=True, has_block:bool=True) :
+            end_pos:PosCallFunction, save_mode:Literal["disk", "memory"]="memory",
+            has_entity:bool=True, has_block:bool=True) :
         start = [math.floor(i) for i in start_pos(context)]
         end = [math.floor(i) for i in end_pos(context)]
         for index in range(3) :
@@ -155,27 +114,32 @@ class structure :
 
         area = [end[index] - start[index] + 1 for index in range(3)]
         for index in range(3) :
-            if not(0 <= area[index] <= structure.MAX_SIZE[index]) :
+            if not(0 < area[index] <= structure.MAX_SIZE[index]) :
                 temp = string.Template("区域$pos1 ~ $pos2超过64*320*64大小").substitute(
-                    pos1=tuple(start), pos2=tuple(end))
+                    pos1 = tuple(start), pos2 = tuple(end))
                 return CommandResult(False, s, temp, [context])
 
-        from ..GameClass.dimension import UnloadedChunksError, UnactiveChunksError
-        try : structure_obj = game.StructureManage.create_structure(context.dimension, start, end)
-        except (UnloadedChunksError, UnactiveChunksError) as chunk_error :
-            return CommandResult(False, s, str(chunk_error), [context])
+        from ..GameClass.dimension import UnloadedChunksError
+        try : structure_obj = game.StructureManage.create_structure(context.dimension, start, end,
+            include_blocks=has_block, include_entities=has_entity)
+        except (UnloadedChunksError, ValueError) as structure_error :
+            return CommandResult(False, s, str(structure_error), [context])
 
-        # 说明：create_structure 只搬运方块，has_entity / has_block 目前无法生效（见报告）
-        game.StructureManage.set_structure(name, structure_obj, save_mode)
+        try : game.StructureManage.set_structure(name, structure_obj, save_mode)
+        except Exception as save_error :
+            return CommandResult(False, s, "保存结构失败：%s" % save_error, [context])
 
-        temp = string.Template("区域$pos1 ~ $pos2内保存为结构 $name").substitute(
-            pos1=tuple(start), pos2=tuple(end), name=name)
-        return CommandResult(True, s, temp, [context])
+        temp = string.Template("区域$pos1 ~ $pos2内保存为结构 $name（$mode）").substitute(
+            pos1 = tuple(start), pos2 = tuple(end), name = name,
+            mode = "写入磁盘" if save_mode == "disk" else "仅内存")
+        return CommandResult(True, s, temp, [context]).set_affected_blocks(
+            (20, start[0], start[1], start[2], end[0], end[1], end[2], name))
 
     def load(context:CommandContext, game:MinecraftSimulator, s:str, name:str, start_pos:PosCallFunction,
              rotation:Literal["0_degrees", "90_degrees", "180_degrees", "270_degrees"]="0_degrees",
-             mirror:Literal["none", "x", "z", "xz"]="none", has_entity:bool=True, has_block:bool=True,
-             waterlogged:bool=True, integrity:float=100.0, seed:str=None) :
+             mirror:Literal["none", "x", "z", "xz"]="none",
+             has_entity:bool=True, has_block:bool=True,
+             integrity:float=100.0, seed:str=None) :
         if name not in game.StructureManage :
             return CommandResult(False, s, "不存在结构 %s" % name, [context])
 
@@ -183,49 +147,37 @@ class structure :
         if structure_obj is None : return CommandResult(False, s, "不存在结构 %s" % name, [context])
 
         start = [math.floor(i) for i in start_pos(context)]
-        size = [int(i) for i in structure_obj.size]
-        height = Constants.DIMENSION_INFO[context.dimension.Identifier]["height"]
-        if not(height[0] <= start[1] < height[1]) :
+        height_min, height_max = context.dimension.HeightMin, context.dimension.HeightMax
+        if not(height_min <= start[1] < height_max) :
             return CommandResult(False, s, "无法在%s位置加载结构" % (tuple(start), ), [context])
 
-        from ..GameClass.dimension import UnloadedChunksError, UnactiveChunksError
-        BlockPermutationClass = game.SimulatorModule.BlockPermutation
-        block_palette = structure_obj.block_palette
-        block_index = structure_obj.block_index
-        placed_count = 0
+        from ..GameClass.dimension import UnloadedChunksError, IllegalPositionError
+        try :
+            entity_list = game.StructureManage.place_structure(name, context.dimension, start,
+                rotation = rotation, mirror = mirror,
+                include_entities = has_entity, include_blocks = has_block,
+                integrity = integrity, seed = seed)
+        except (UnloadedChunksError, IllegalPositionError) as position_error :
+            return CommandResult(False, s, str(position_error), [context])
+        except ValueError as value_error :
+            return CommandResult(False, s, str(value_error), [context])
 
-        for pos_x in range(size[0]) :
-            for pos_y in range(size[1]) :
-                for pos_z in range(size[2]) :
-                    block = block_palette[block_index[(pos_x * size[1] + pos_y) * size[2] + pos_z]]
-                    if block is None : continue
-
-                    mirror_x, mirror_z = pos_x, pos_z
-                    if mirror in ("x", "xz") : mirror_x = size[0] - 1 - mirror_x
-                    if mirror in ("z", "xz") : mirror_z = size[2] - 1 - mirror_z
-                    if rotation == "90_degrees" : mirror_x, mirror_z = size[2] - 1 - mirror_z, mirror_x
-                    elif rotation == "180_degrees" : mirror_x, mirror_z = size[0] - 1 - mirror_x, size[2] - 1 - mirror_z
-                    elif rotation == "270_degrees" : mirror_x, mirror_z = mirror_z, size[0] - 1 - mirror_x
-
-                    target = (start[0] + mirror_x, start[1] + pos_y, start[2] + mirror_z)
-                    if not(height[0] <= target[1] < height[1]) : continue
-                    if integrity < 100 and random.uniform(0, 100) > integrity : continue      # 完整度：按比例跳过方块
-                    try : context.dimension.set_block_permutation(target,
-                        BlockPermutationClass(block.name, dict(block.states)))
-                    except (UnloadedChunksError, UnactiveChunksError) as chunk_error :
-                        return CommandResult(False, s, str(chunk_error), [context])
-                    placed_count += 1
-
-        temp = string.Template("已在$pos1加载结构 $name（放置 $count 个方块）").substitute(
-            pos1=tuple(start), name=name, count=placed_count)
-        return CommandResult(True, s, temp, [context])
+        temp = string.Template("已在$pos1加载结构 $name").substitute(
+            pos1 = tuple(start), name = name)
+        # 旋转/镜像都按枚举码记录：旋转 0/1/2/3 = 0/90/180/270 度，镜像 0/1/2/3 = none/x/z/xz
+        rotation_code = {"0_degrees":0, "90_degrees":1, "180_degrees":2, "270_degrees":3}.get(rotation, 0)
+        mirror_code = {"none":0, "x":1, "z":2, "xz":3}.get(mirror, 0)
+        result = CommandResult(True, s, temp, [context]).set_affected_blocks(
+            (21, start[0], start[1], start[2], name, rotation_code, mirror_code))
+        if entity_list : result.set_affected_entities(entity_list, 2)      # 结构内实体 = summon
+        return result
 
     def delete(context:CommandContext, game:MinecraftSimulator, s:str, name:str) :
         if name not in game.StructureManage :
             return CommandResult(False, s, "不存在结构 %s" % name, [context])
 
         del game.StructureManage[name]
-        temp = string.Template("已删除结构 $name").substitute(name=name)
+        temp = string.Template("已删除结构 $name").substitute(name = name)
         return CommandResult(True, s, temp, [context])
 
 class stopsound :
@@ -272,7 +224,7 @@ class summon_1_0_0 :
     def __compiler__(cls, _game:MinecraftSimulator, pre_process:CommandPerProcess) :
         command = pre_process.parser_result.command
         entity_id = pre_process.args["Entity_Type"][0]
-        entity_id = entity_id if entity_id.startswith("minecraft:") else "minecraft:%s" % entity_id
+        entity_id = entity_id if ":" in entity_id else "minecraft:%s" % entity_id
         token_index = pre_process.args_token_index["Entity_Type"][0]
         if entity_id not in _game.GameSource.ENTITY :
             raise CompileError("不存在的实体ID：%s" % entity_id, token_index[0], token_index[0])
@@ -287,12 +239,15 @@ class summon_1_0_0 :
 
     def run(context:CommandContext, game:MinecraftSimulator, s:str, entity_id:str, pos_get:PosCallFunction=None,
             entity_event:str=None, entity_name:str=None) :
+        from ..GameClass.dimension import UnloadedChunksError, IllegalPositionError, SummonFalidError
         summon_pos = [float(i) for i in pos_get(context)] if pos_get is not None else [float(i) for i in context.location]
-        entity = __summon_entity__(context, game, entity_id, summon_pos, None, entity_event, entity_name)
-        if entity is None : return CommandResult(False, s, "无法在未加载区域召唤实体", [context])
+        try : entity = context.dimension.spawn_entity(entity_id, summon_pos, (0, 0), entity_event)
+        except (UnloadedChunksError, IllegalPositionError, SummonFalidError) as spawn_error :
+            return CommandResult(False, s, str(spawn_error), [context])
+        if entity_name : entity.CustomName = entity_name
 
         temp = string.Template("成功召唤了实体 $name").substitute(name=str(entity))
-        return CommandResult(True, s, temp, [context]).set_affected_entities([entity])
+        return CommandResult(True, s, temp, [context]).set_affected_entities([entity], 2)
 
 class summon_1_70_0 :
     """
@@ -306,7 +261,7 @@ class summon_1_70_0 :
         from .selector import is_single_entity_selector
         command = pre_process.parser_result.command
         entity_id = pre_process.args["Entity_Type"][0]
-        entity_id = entity_id if entity_id.startswith("minecraft:") else "minecraft:%s" % entity_id
+        entity_id = entity_id if ":" in entity_id else "minecraft:%s" % entity_id
         token_index = pre_process.args_token_index["Entity_Type"][0]
         if entity_id not in _game.GameSource.ENTITY :
             raise CompileError("不存在的实体ID：%s" % entity_id, token_index[0], token_index[0])
@@ -332,17 +287,21 @@ class summon_1_70_0 :
 
     def run(context:CommandContext, game:MinecraftSimulator, s:str, entity_id:str, pos_get:PosCallFunction=None,
             facing_get=None, facing_type:str=None, entity_event:str=None, entity_name:str=None) :
+        from ..GameClass.dimension import UnloadedChunksError, IllegalPositionError, SummonFalidError
         summon_pos = [float(i) for i in pos_get(context)] if pos_get is not None else [float(i) for i in context.location]
         rotation, error = __facing_angle__(context, game, facing_get, facing_type, summon_pos)
         if error is not None : return CommandResult(False, s, error, [context])
 
-        entity = __summon_entity__(context, game, entity_id, summon_pos, rotation, entity_event, entity_name)
-        if entity is None : return CommandResult(False, s, "无法在未加载区域召唤实体", [context])
+        try : entity = context.dimension.spawn_entity(entity_id, summon_pos,
+            rotation if rotation is not None else (0, 0), entity_event)
+        except (UnloadedChunksError, IllegalPositionError, SummonFalidError) as spawn_error :
+            return CommandResult(False, s, str(spawn_error), [context])
+        if entity_name : entity.CustomName = entity_name
 
         temp = string.Template("成功在 $pos 召唤了\n实体 $name $rotate").substitute(
             pos = tuple("%.4f" % float(i) for i in entity.Pos), name=str(entity),
             rotate = tuple(round(float(i), 4) for i in entity.Rotation))
-        return CommandResult(True, s, temp, [context]).set_affected_entities([entity])
+        return CommandResult(True, s, temp, [context]).set_affected_entities([entity], 2)
 
 class tag :
     """
@@ -380,9 +339,13 @@ class tag :
             entity.Tags.add(tag_name)
             success_list.append(str(entity))
 
-        return CommandResult(bool(success_list), s, __result_text__(
-            success_list, faild_list, "以下实体成功添加了标签", "以下实体无法添加标签"), [context]
-        ).set_affected_entities(entity_list)
+        success = string.Template("$text:\n$entity")
+        result_str = string.Template("$success$is_line$faild").substitute(
+        success = success.substitute(text="以下实体成功添加了标签", entity=", ".join(success_list)) if success_list else "",
+        is_line = "\n" if success_list and faild_list else "",
+        faild = success.substitute(text="以下实体无法添加标签", entity=", ".join(faild_list)) if faild_list else "")
+    
+        return CommandResult(bool(success_list), s, result_str, [context]).set_affected_entities(entity_list)
 
     def remove(context:CommandContext, game:MinecraftSimulator, s:str, entity_get:SelectorCallFunction, tag_name:str) :
         entity_list:List[Entity] = entity_get(context, game)
@@ -395,9 +358,12 @@ class tag :
             entity.Tags.discard(tag_name)
             success_list.append(str(entity))
 
-        return CommandResult(bool(success_list), s, __result_text__(
-            success_list, faild_list, "以下实体成功删除了标签", "以下实体无法删除标签"), [context]
-        ).set_affected_entities(entity_list)
+        success = string.Template("$text:\n$entity")
+        result_str = string.Template("$success$is_line$faild").substitute(
+        success = success.substitute(text="以下实体成功删除了标签", entity=", ".join(success_list)) if success_list else "",
+        is_line = "\n" if success_list and faild_list else "",
+        faild = success.substitute(text="以下实体无法删除标签", entity=", ".join(faild_list)) if faild_list else "")
+        return CommandResult(bool(success_list), s, result_str, [context]).set_affected_entities(entity_list)
 
     def list(context:CommandContext, game:MinecraftSimulator, s:str, entity_get:SelectorCallFunction) :
         entity_list:List[Entity] = entity_get(context, game)
@@ -410,15 +376,22 @@ class tag :
 
 class teleport :
     """
-    /teleport <坐标> [旋转|facing <坐标|选择器>] [true|false]
-    /teleport <坐标> facing <坐标|选择器> [true|false]
-    /teleport <目标: 选择器> <坐标> [旋转|facing ...] [true|false]
-    /teleport <目标: 选择器> <目的地: 选择器> [true|false]
-    /teleport <目的地: 选择器> [true|false]         （传送命令执行者）
+    /teleport <目的地: 目标> [true|false] [true|false]                   （传送命令执行者）
+    /teleport <受害者: 目标> <目的地: 目标> [true|false] [true|false]
+    /teleport <目的地: 坐标> [yRot] [xRot] [true|false] [true|false]
+    /teleport <目的地: 坐标> facing <坐标|目标> [true|false] [true|false]
+    /teleport <受害者: 目标> <目的地: 坐标> [yRot] [xRot] [true|false] [true|false]
+    /teleport <受害者: 目标> <目的地: 坐标> facing <坐标|目标> [true|false] [true|false]
 
-    注：模拟器没有传送接口，直接写实体的 Pos / Rotation，并同步维度的实体缓存；
-        末位的 true|false（是否进行碰撞检查）会被解析但不生效；
-        目的地选择器匹配到多个目标时取第一个（与旧实现 is_single=True 的限流行为一致）。
+    朝向同步规则（与基岩版一致）：
+        - 目的地是实体     → 水平旋转角与该实体一致，垂直旋转角归零；
+        - 目的地是坐标     → 未给 rotation / facing 时保留原朝向；
+        - facing 坐标|实体 → 朝向由目的地坐标指向目标；
+        - [yRot] [xRot]    → 使用给定角度，相对角度以被传送实体自身的朝向为基准。
+
+    传送本身交给 Dimension.teleport_entity 处理：checkForBlocks 传给它做碰撞箱检查；
+    forceProvidedPositionOnDimensionChange 只解析、不生效；
+    目的地选择器匹配到多个目标时取第一个。
     """
 
     @classmethod
@@ -463,19 +436,45 @@ class teleport :
         return functools.partial(cls.tp_self_pos, s=command, pos_get=positions[0],
             facing_get=facing_get, facing_type=facing_type, check_block=check_block)
 
+    @staticmethod
+    def __teleport__(context:CommandContext, game:MinecraftSimulator, s:str, victim_list:List[Entity],
+            dimension:Dimension, pos:List[float], rotation=None, check_block:bool=False) -> CommandResult :
+        """
+        依次把 victim_list 传送到 dimension 的 pos 上。
+        rotation：None 保留原朝向 / [yaw, pitch] 固定朝向 / 可调用对象（相对角度需按每个实体自身朝向求值）
+        """
+        success_list, failed_list = [], []
+        dimension_id = CommandContext.DIMENSION_ID_MAP.get(dimension.Identifier, 0)
+        for victim in victim_list :
+            angle = rotation(context.with_rotation(victim.Rotation)) if callable(rotation) else rotation
+            if dimension.teleport_entity(victim, pos, dimension, angle, check_blocks=bool(check_block)) :
+                success_list.append(victim)
+            else : failed_list.append(victim)
+
+        pos_text = tuple("%.4f" % float(i) for i in pos)
+        temp = string.Template("$success$is_line$faild").substitute(
+            success = "已将下列实体传送至%s:\n%s" % (pos_text, ", ".join(str(i) for i in success_list)) if success_list else "",
+            is_line = "\n" if success_list and failed_list else "",
+            faild = "无法将下列实体传送至%s（目标位置被阻挡或实体已失效）:\n%s" % (
+                pos_text, ", ".join(str(i) for i in failed_list)) if failed_list else "")
+
+        result = CommandResult(bool(success_list), s, temp, [context])
+        for victim in success_list :
+            result.set_affected_entities([victim], 4, [dimension_id, float(pos[0]), float(pos[1]), float(pos[2])])
+        return result
+
     def tp_self_pos(context:CommandContext, game:MinecraftSimulator, s:str, pos_get:PosCallFunction,
-                    facing_get=None, facing_type:str=None, check_block:bool=None) :
+        facing_get=None, facing_type:str=None, check_block:bool=None) :
         victim = context.executer
         if not isinstance(victim, Entity) : return CommandResult(False, s, "没有与目标选择器匹配的目标", [context])
 
         tp_pos = [float(i) for i in pos_get(context)]
-        angle, error = __facing_angle__(context, game, facing_get, facing_type, tp_pos)
-        if error is not None : return CommandResult(False, s, error, [context])
+        angle = facing_get
+        if facing_type in ("pos", "entity") :
+            angle, error = __facing_angle__(context, game, facing_get, facing_type, tp_pos)
+            if error is not None : return CommandResult(False, s, error, [context])
 
-        __do_teleport__(context.dimension, [victim], tp_pos, angle)
-        temp = string.Template("已将下列实体传送至$pos:\n$name").substitute(
-            pos = tuple("%.4f" % i for i in tp_pos), name=str(victim))
-        return CommandResult(True, s, temp, [context]).set_affected_entities([victim])
+        return teleport.__teleport__(context, game, s, [victim], context.dimension, tp_pos, angle, check_block)
 
     def tp_self_entity(context:CommandContext, game:MinecraftSimulator, s:str, destination_get:SelectorCallFunction,
                        check_block:bool=None) :
@@ -486,11 +485,8 @@ class teleport :
         if not destination_list : return CommandResult(False, s, "没有与目标选择器匹配的目标", [context])
 
         destination = destination_list[0]
-        __do_teleport__(destination.Dimension, [victim],
-            [float(i) for i in destination.Pos], [float(i) for i in destination.Rotation])
-        temp = string.Template("已将下列实体传送至$pos:\n$name").substitute(
-            pos = tuple("%.4f" % float(i) for i in destination.Pos), name=str(victim))
-        return CommandResult(True, s, temp, [context]).set_affected_entities([victim])
+        return teleport.__teleport__(context, game, s, [victim], destination.Dimension,
+            [float(i) for i in destination.Pos], [float(destination.Rotation[0]), 0.0], check_block)
 
     def tp_entity_entity(context:CommandContext, game:MinecraftSimulator, s:str, victim_get:SelectorCallFunction,
                          destination_get:SelectorCallFunction, check_block:bool=None) :
@@ -501,12 +497,8 @@ class teleport :
         if not destination_list : return CommandResult(False, s, "没有与目标选择器匹配的目标", [context])
 
         destination = destination_list[0]
-        __do_teleport__(destination.Dimension, victim_list,
-            [float(i) for i in destination.Pos], [float(i) for i in destination.Rotation])
-        temp = string.Template("已将下列实体传送至$pos:\n$name").substitute(
-            pos = tuple("%.4f" % float(i) for i in destination.Pos),
-            name = ", ".join(str(i) for i in victim_list))
-        return CommandResult(True, s, temp, [context]).set_affected_entities(victim_list)
+        return teleport.__teleport__(context, game, s, victim_list, destination.Dimension,
+            [float(i) for i in destination.Pos], [float(destination.Rotation[0]), 0.0], check_block)
 
     def tp_entity_pos(context:CommandContext, game:MinecraftSimulator, s:str, victim_get:SelectorCallFunction,
                       pos_get:PosCallFunction, facing_get=None, facing_type:str=None, check_block:bool=None) :
@@ -514,13 +506,12 @@ class teleport :
         if not victim_list : return CommandResult(False, s, "没有与目标选择器匹配的目标", [context])
 
         tp_pos = [float(i) for i in pos_get(context)]
-        angle, error = __facing_angle__(context, game, facing_get, facing_type, tp_pos)
-        if error is not None : return CommandResult(False, s, error, [context])
+        angle = facing_get
+        if facing_type in ("pos", "entity") :
+            angle, error = __facing_angle__(context, game, facing_get, facing_type, tp_pos)
+            if error is not None : return CommandResult(False, s, error, [context])
 
-        __do_teleport__(context.dimension, victim_list, tp_pos, angle)
-        temp = string.Template("已将下列实体传送至$pos:\n$name").substitute(
-            pos = tuple("%.4f" % i for i in tp_pos), name=", ".join(str(i) for i in victim_list))
-        return CommandResult(True, s, temp, [context]).set_affected_entities(victim_list)
+        return teleport.__teleport__(context, game, s, victim_list, context.dimension, tp_pos, angle, check_block)
 
 class tellraw :
     """
@@ -563,8 +554,13 @@ class testfor :
         entity_list:List[Entity] = entity_get(context, game)
         if not entity_list : return CommandResult(False, s, "没有与目标选择器匹配的目标", [context])
 
-        temp = string.Template("发现了 $count 个实体：$entity").substitute(
-            count = len(entity_list), entity = ", ".join(str(i) for i in entity_list))
+        group:Dict[Tuple[str, str], int] = {}
+        for entity in entity_list :
+            key = (entity.Identifier, str(entity))
+            group[key] = group.get(key, 0) + 1
+        temp = string.Template("发现了 $count 个实体：\n$detail").substitute(
+            count = len(entity_list),
+            detail = "\n".join("(%s, %s) -> %d" % (key[0], key[1], count) for key, count in group.items()))
         return CommandResult(True, s, temp, [context]).set_affected_entities(entity_list)
 
 class testforblock :
@@ -583,7 +579,7 @@ class testforblock :
         return functools.partial(cls.run, s=command, pos_get=pre_process.positions[0], block_test=pre_process.blocks[0])
 
     def run(context:CommandContext, game:MinecraftSimulator, s:str, pos_get:PosCallFunction, block_test:BlockConditionCall) :
-        from ..GameClass.dimension import UnloadedChunksError, UnactiveChunksError
+        from ..GameClass.dimension import UnloadedChunksError
         test_pos = [math.floor(i) for i in pos_get(context)]
 
         height = Constants.DIMENSION_INFO[context.dimension.Identifier]["height"]
@@ -593,8 +589,6 @@ class testforblock :
         try : permutation = context.dimension.get_block_permutation(test_pos)
         except UnloadedChunksError :
             return CommandResult(False, s, "起始区域%s为未加载的区块" % (tuple(test_pos), ), [context])
-        except UnactiveChunksError :
-            return CommandResult(False, s, "起始区域%s为非活跃的区块" % (tuple(test_pos), ), [context])
 
         if not block_test(permutation) :
             return CommandResult(False, s, "%s方块与目标方块不相同" % (tuple(test_pos), ), [context])
@@ -605,10 +599,46 @@ class testforblocks :
     """
     /testforblocks <起点1> <终点1> <目标起点> [masked|all]
 
-    只比较方块 ID 与方块状态（模拟器没有把方块实体的 NBT 暴露成可比较的接口）。
+    逐方块比较两个区域，判定标准：
+        1. block_index —— 方块在 Dimension.Permutations 调色板中的下标（等价于"方块+状态"完全一致）；
+        2. BlockComponent —— 容器、命令方块等组件的 NBT 数据。
+    比较逻辑集中在 __same_block__ 里；masked 模式下跳过源区域的空气。
     """
 
     MAX_VOLUME = 524288
+
+    @staticmethod
+    def __same_block__(dimension:Dimension, pos_a:Tuple[int, int, int], pos_b:Tuple[int, int, int]) -> bool :
+        """
+        比较两个位置的方块是否一致：先比 block_index（维度调色板下标），再比所有 BlockComponent 导出的 NBT 数据。
+        """
+        from ..GameClass import nbt
+
+        block_a = dimension.get_block(pos_a)
+        block_b = dimension.get_block(pos_b)
+        if block_a is None or block_b is None : return False
+
+        # 1) block Permutation相同才算同一个方块（含方块状态）
+        if block_a.Permutation != block_b.Permutation : return False
+
+        # 2) BlockComponent：组件种类必须一致，且各自导出的 NBT 数据要完全相同
+        component_a = {comp.Identifier : comp for comp in block_a.get_components()}
+        component_b = {comp.Identifier : comp for comp in block_b.get_components()}
+        if set(component_a) != set(component_b) : return False
+
+        def flatten(tag) :
+            """把 NBT 标签展开成可比较的 python 结构（dict / list / 标量）。"""
+            if hasattr(tag, "items") : return {key : flatten(value) for key, value in tag.items()}
+            if hasattr(tag, "__iter__") and not isinstance(tag, (str, bytes)) :
+                return [flatten(item) for item in tag]
+            return getattr(tag, "value", tag)
+
+        for identifier, comp_a in component_a.items() :
+            data_a, data_b = nbt.TAG_Compound(), nbt.TAG_Compound()
+            comp_a.to_nbt(data_a)
+            component_b[identifier].to_nbt(data_b)
+            if flatten(data_a) != flatten(data_b) : return False
+        return True
 
     @classmethod
     def __compiler__(cls, _game:MinecraftSimulator, pre_process:CommandPerProcess) :
@@ -620,7 +650,7 @@ class testforblocks :
 
     def run(context:CommandContext, game:MinecraftSimulator, s:str, start1:PosCallFunction, end1:PosCallFunction,
             start2:PosCallFunction, mask_mode:Literal["all", "masked"]="all", max_block:int=MAX_VOLUME) :
-        from ..GameClass.dimension import UnloadedChunksError, UnactiveChunksError
+        from ..GameClass.dimension import UnloadedChunksError, IllegalPositionError
         start_pos1 = [math.floor(i) for i in start1(context)]
         end_pos1 = [math.floor(i) for i in end1(context)]
         for index in range(3) :
@@ -628,10 +658,10 @@ class testforblocks :
         start_pos2 = [math.floor(i) for i in start2(context)]
         end_pos2 = [start_pos2[index] + end_pos1[index] - start_pos1[index] for index in range(3)]
 
-        height = Constants.DIMENSION_INFO[context.dimension.Identifier]["height"]
+        height_min, height_max = context.dimension.HeightMin, context.dimension.HeightMax
         for name, pos in (("起始位置", start_pos1), ("结束位置", end_pos1),
                           ("目标起始位置", start_pos2), ("目标结束位置", end_pos2)) :
-            if not(height[0] <= pos[1] < height[1]) :
+            if not(height_min <= pos[1] < height_max) :
                 return CommandResult(False, s, "%s%s处于世界之外" % (name, tuple(pos)), [context])
 
         volume = [end_pos1[index] - start_pos1[index] + 1 for index in range(3)]
@@ -643,21 +673,21 @@ class testforblocks :
             pos_a = (start_pos1[0] + offset[0], start_pos1[1] + offset[1], start_pos1[2] + offset[2])
             pos_b = (start_pos2[0] + offset[0], start_pos2[1] + offset[1], start_pos2[2] + offset[2])
             try :
-                block_a = context.dimension.get_block_permutation(pos_a)
-                block_b = context.dimension.get_block_permutation(pos_b)
-            except (UnloadedChunksError, UnactiveChunksError) :
-                return CommandResult(False, s, "区域%s ~ %s为未加载或非活跃的区块" % (
+                if mask_mode == "masked" and \
+                    context.dimension.get_block_permutation(pos_a).name == "minecraft:air" : continue
+                same = testforblocks.__same_block__(context.dimension, pos_a, pos_b)
+            except (UnloadedChunksError, IllegalPositionError) :
+                return CommandResult(False, s, "区域%s ~ %s为未加载的区块" % (
                     tuple(start_pos1), tuple(end_pos1)), [context])
 
-            if mask_mode == "masked" and block_a.name == "minecraft:air" : continue
-            if block_a.name != block_b.name or dict(block_a.states) != dict(block_b.states) :
+            if not same :
                 return CommandResult(False, s, "区域%s ~ %s内存在不相同的方块" % (
                     tuple(start_pos2), tuple(end_pos2)), [context])
             same_count += 1
 
         temp = string.Template("在$start ~ $end存在$count个相同方块").substitute(
             start=tuple(start_pos2), end=tuple(end_pos2), count=same_count)
-        return CommandResult(same_count > 0, s, temp, [context])
+        return CommandResult(same_count >= 0, s, temp, [context])
 
 class tickingarea :
     """
@@ -668,7 +698,7 @@ class tickingarea :
     /tickingarea remove_all
     /tickingarea preload <名称|坐标> [true|false]
 
-    数据存放在 MinecraftWorld.TickingArea（TickingAreaManager，最多 10 个），坐标按区块存储。
+    数据存放在 Dimension.TickingArea（TickingAreaManager，每维度最多 10 个），坐标按区块存储。
     """
 
     @classmethod
@@ -724,7 +754,7 @@ class tickingarea :
     @staticmethod
     def __add_area__(context:CommandContext, game:MinecraftSimulator, name:str, creator) :
         """返回 (名称, 错误信息)。"""
-        manager = game.MinecraftWorld.TickingArea
+        manager = context.dimension.TickingArea
         if not manager.has_capacity() : return (None, "常加载区块数量已达到最大值10个")
         if name is not None and manager.has_tickingarea(name) : return (None, "已存在常加载区块 %s" % name)
 
@@ -739,8 +769,7 @@ class tickingarea :
                    name:str=None, preload:bool=False) :
         start_pos = [math.floor(i) for i in from_pos(context)]
         def creator(identifier:str) :
-            game.MinecraftWorld.TickingArea.create_circle(identifier, context.dimension.Identifier,
-                start_pos, radius, preload)
+            context.dimension.TickingArea.create_circle(identifier, start_pos, radius, preload)
         name, error = tickingarea.__add_area__(context, game, name, creator)
         if error is not None : return CommandResult(False, s, error, [context])
 
@@ -758,8 +787,7 @@ class tickingarea :
         if chunk_count > 100 : return CommandResult(False, s, "常加载区块内记录的区块数量大于100个", [context])
 
         def creator(identifier:str) :
-            game.MinecraftWorld.TickingArea.create_square(identifier, context.dimension.Identifier,
-                start_pos, end_pos, preload)
+            context.dimension.TickingArea.create_square(identifier, start_pos, end_pos, preload)
         name, error = tickingarea.__add_area__(context, game, name, creator)
         if error is not None : return CommandResult(False, s, error, [context])
 
@@ -772,20 +800,24 @@ class tickingarea :
                area["StartPos"][1] <= chunk_pos[1] <= area["EndPos"][1]
 
     def print_area(context:CommandContext, game:MinecraftSimulator, s:str, print_all:bool=False) :
-        manager = game.MinecraftWorld.TickingArea
         temp_square = string.Template("维度 $dimension 常加载区块 $name : $pos1 ~ $pos2")
         temp_circle = string.Template("维度 $dimension 常加载区块 $name : 半径 = $radius")
 
+        # TickingArea 是每个维度各一份；print_all 时遍历全部维度
+        dimensions = list(game.DimensionManager) if print_all else \
+            [(context.dimension.Identifier, context.dimension)]
+
         text_list = []
-        for identifier, area in manager :
-            if not print_all and area["Dimension"] != context.dimension.Identifier : continue
-            if area["AreaType"] == "circle" :
-                radius = (area["EndPos"][0] - area["StartPos"][0] - 1) // 2
-                text_list.append(temp_circle.substitute(dimension=area["Dimension"], name=identifier, radius=radius))
-            else :
-                text_list.append(temp_square.substitute(dimension=area["Dimension"], name=identifier,
-                    pos1="(%s, %s)" % (area["StartPos"][0], area["StartPos"][1]),
-                    pos2="(%s, %s)" % (area["EndPos"][0], area["EndPos"][1])))
+        for dimension_name, dimension in dimensions :
+            for identifier, area in dimension.TickingArea :
+                if area["AreaType"] == "circle" :
+                    radius = (area["EndPos"][0] - area["StartPos"][0] - 1) // 2
+                    text_list.append(temp_circle.substitute(
+                        dimension=dimension_name, name=identifier, radius=radius))
+                else :
+                    text_list.append(temp_square.substitute(dimension=dimension_name, name=identifier,
+                        pos1="(%s, %s)" % (area["StartPos"][0], area["StartPos"][1]),
+                        pos2="(%s, %s)" % (area["EndPos"][0], area["EndPos"][1])))
 
         if text_list : return CommandResult(True, s, string.Template("$len 个常加载区块正在运行：\n$detial").substitute(
             len=len(text_list), detial="\n".join(text_list)), [context])
@@ -793,7 +825,7 @@ class tickingarea :
 
     def remove_area(context:CommandContext, game:MinecraftSimulator, s:str, pos_get:PosCallFunction=None,
                     name:str=None, remove_all:bool=None) :
-        manager = game.MinecraftWorld.TickingArea
+        manager = context.dimension.TickingArea
         remove_list = []
 
         if pos_get is not None :
@@ -817,7 +849,7 @@ class tickingarea :
 
     def preload_set(context:CommandContext, game:MinecraftSimulator, s:str, pos_get:PosCallFunction=None,
                     name:str=None, preload:bool=None) :
-        manager = game.MinecraftWorld.TickingArea
+        manager = context.dimension.TickingArea
         area_list = []
 
         if pos_get is not None :
@@ -840,17 +872,20 @@ class tickingarea :
             return CommandResult(True, s, temp, [context])
 
         temp = string.Template("常加载区块 $name 的预加载值为 $value")
-        text_list = [temp.substitute(name=identifier, value=bool(area["Preload"]))
+        text_list = [temp.substitute(name=identifier, value=bool(area.get("Preload", False)))
                      for identifier, area in manager if identifier in area_list]
         return CommandResult(True, s, "\n".join(text_list), [context])
 
 class time :
     """
     /time add <刻数>
-    /time query <daytime|gametime|day>
-    /time set <day|noon|sunrise|sunset|night|midnight|刻数>
+    /time query <day|daytime|gametime|time>
+    /time set <刻数|day|noon|sunrise|sunset|night|midnight> [next|previous|stay]
+    /time pause | resume                        （1.26.60+）
+    /time of <clock> add|set|query|pause|resume ...   （1.26.60+）
 
-    数据存放在 MinecraftWorld.Time（TimeManager）。
+    时间存放在 Dimension.Timer（TimeManager），只有 overworld 有时间（nether/the_end 的 Timer 为 None）。
+    clock 目前只支持 daylight，其它名字按"不存在的时间"处理。
     """
 
     TIME_OF_DAY = ("day", "noon", "sunrise", "sunset", "night", "midnight")
@@ -858,41 +893,80 @@ class time :
     @classmethod
     def __compiler__(cls, _game:MinecraftSimulator, pre_process:CommandPerProcess) :
         command = pre_process.parser_result.command
-        model = pre_process.args["Time_Model"][0]
+        args = pre_process.args
+        # /time of <clock> ... 会在 args["Time_Model"] 里同时留下 "of" 和子模型，取最后一个
+        models = args.get("Time_Model", [])
+        model = args.get("SubTime_Model", [None])[0] or (models[-1] if models else "")
+        clock = args.get("Clock_Name", (None, ))[0]
 
         if model == "query" :
-            return functools.partial(cls.query, s=command, mode=pre_process.args["Time_Type"][0])
+            return functools.partial(cls.query, s=command, mode=args["Time_Type"][0], clock=clock)
+        if model in ("pause", "resume") :
+            return functools.partial(cls.set_paused, s=command, paused=(model == "pause"), clock=clock)
         if model == "add" :
-            return functools.partial(cls.add, s=command, value=pre_process.args["Amount"][0])
-        if "Time_Int" in pre_process.args :
-            return functools.partial(cls.set, s=command, value=pre_process.args["Time_Int"][0])
-        return functools.partial(cls.set, s=command, value=pre_process.args["Time"][0])
+            return functools.partial(cls.add, s=command, value=args["Amount"][0], clock=clock)
+        if "Time_Int" in args :
+            return functools.partial(cls.set, s=command, value=args["Time_Int"][0], clock=clock)
+        return functools.partial(cls.set, s=command, marker=args["Time_Marker"][0],
+            when=args.get("Time_Marker_When", (None, ))[0], clock=clock)
 
-    def query(context:CommandContext, game:MinecraftSimulator, s:str, mode:Literal["daytime", "gametime", "day"]) :
-        time_manager = game.MinecraftWorld.Time
-        if mode == "daytime" : value = time_manager.get_time_of_day()
-        elif mode == "day" : value = time_manager.get_day()
-        else : value = time_manager.get_gametime()
+    @staticmethod
+    def __timer__(game:MinecraftSimulator, clock:str=None) :
+        """取时间管理器：clock 为 None / daylight 时用维度自己的 Timer。返回 (timer, error)。"""
+        if clock is None : clock = "overworld"
+        timer = game.DimensionManager.get_dimension("overworld").Timer
+        return (timer, None)
+
+    def query(context:CommandContext, game:MinecraftSimulator, s:str,
+              mode:Literal["daytime", "gametime", "day", "time"], clock:str=None) :
+        timer, error = time.__timer__(game, clock)
+        if error is not None : return CommandResult(False, s, error, [context])
+
+        if mode == "daytime" : value = int(timer.get_time_of_day())
+        elif mode == "day" : value = int(timer.get_day())
+        else : value = int(timer.CurrentTime)          # gametime / time
 
         temp = string.Template("查询到 $mode 的值为 $value").substitute(mode=mode, value=value)
         return CommandResult(True, s, temp, [context])
 
-    def add(context:CommandContext, game:MinecraftSimulator, s:str, value:int) :
-        time_manager = game.MinecraftWorld.Time
-        time_manager.set_time(int(time_manager.CurrentTime) + int(value))
+    def set_paused(context:CommandContext, game:MinecraftSimulator, s:str, paused:bool, clock:str=None) :
+        timer, error = time.__timer__(game, clock)
+        if error is not None : return CommandResult(False, s, error, [context])
+
+        timer.Paused = bool(paused)
+        temp = string.Template("时间已暂停推进" if paused else "时间已恢复推进")
+        return CommandResult(True, s, temp.substitute(), [context])
+
+    def add(context:CommandContext, game:MinecraftSimulator, s:str, value:int, clock:str=None) :
+        timer, error = time.__timer__(game, clock)
+        if error is not None : return CommandResult(False, s, error, [context])
+
+        timer.set_time(max(0, int(timer.CurrentTime) + int(value)))
         temp = string.Template("时间增加了 $value 刻，当前时刻为 $now").substitute(
-            value=value, now=time_manager.get_time_of_day())
+            value=value, now=int(timer.get_time_of_day()))
         return CommandResult(True, s, temp, [context])
 
-    def set(context:CommandContext, game:MinecraftSimulator, s:str, value:Union[int, str]) :
-        time_manager = game.MinecraftWorld.Time
-        if isinstance(value, int) :
-            # 与游戏一致：设置的是当天的时间点，而不是整个世界总刻数
-            time_manager.set_time(int(time_manager.get_day()) * int(time_manager.TicksPerDay) + int(value))
-        else : time_manager.set_time_of_day(value)
+    def set(context:CommandContext, game:MinecraftSimulator, s:str, value:Union[int, str]=None,
+            marker:str=None, when:str=None, clock:str=None) :
+        timer, error = time.__timer__(game, clock)
+        if error is not None : return CommandResult(False, s, error, [context])
 
-        temp = string.Template("将时间设定为 $value").substitute(
-            value = time_manager.get_time_of_day() if isinstance(value, int) else value)
+        if value is not None :
+            # 与游戏一致：设置的是当天的时间点，而不是整个世界总刻数
+            timer.set_time(int(timer.get_day()) * int(timer.TicksPerDay) + int(value))
+            show = int(timer.get_time_of_day())
+        else :
+            marker_time = timer.resolve_time_marker(marker)
+            if marker_time is None : return CommandResult(False, s, "未知的时间标记：%s" % marker, [context])
+
+            current, day = int(timer.get_time_of_day()), int(timer.get_day())
+            if when == "next" and marker_time <= current : day += 1
+            elif when == "previous" and marker_time >= current : day = max(0, day - 1)
+            # when 为 None / "stay"：保持当天
+            timer.set_time(day * int(timer.TicksPerDay) + marker_time)
+            show = marker
+
+        temp = string.Template("将时间设定为 $value").substitute(value=show)
         return CommandResult(True, s, temp, [context])
 
 class titleraw :
@@ -937,7 +1011,7 @@ class titleraw :
         return CommandResult(True, s, temp, [context]).set_affected_entities(entity_list)
 
     def set_time(context:CommandContext, game:MinecraftSimulator, s:str, entity_get:SelectorCallFunction,
-                 fade_in:int=0, stay:int=0, fade_out:int=0) :
+            fade_in:int=0, stay:int=0, fade_out:int=0) :
         entity_list:List[Player] = [i for i in entity_get(context, game) if isinstance(i, Player)]
         if not entity_list : return CommandResult(False, s, "无选择器匹配的实体", [context])
 
@@ -973,99 +1047,6 @@ class toggledownfall :
         temp = string.Template("将天气更改为 $weather").substitute(weather=world.WeatherType)
         return CommandResult(True, s, temp, [context])
 
-class volumearea :
-    """
-    /volumearea add <功能域ID> <起点> <终点> <名称>
-    /volumearea list [all-dimensions]
-    /volumearea remove <名称|坐标>
-    /volumearea remove_all
-
-    注：模拟器没有功能域（volume area）子系统，这里记录在 MinecraftWorld.VolumeArea 上，
-        只做模拟反馈，不参与存档序列化，也不校验功能域 ID 是否存在。
-    """
-
-    @classmethod
-    def __compiler__(cls, _game:MinecraftSimulator, pre_process:CommandPerProcess) :
-        command = pre_process.parser_result.command
-        argument = pre_process.args["Argument"][0]
-
-        if argument == "add" :
-            if len(pre_process.positions) < 2 : raise CompileError("volumearea add 需要起点与终点坐标")
-            return functools.partial(cls.add_area, s=command, volume_id=pre_process.args["Identifier"][0],
-                from_pos=pre_process.positions[0], to_pos=pre_process.positions[1],
-                name=Quotation_String_Transfor(pre_process.args["Volumearea_Name"][0]))
-
-        if argument == "list" :
-            return functools.partial(cls.print_area, s=command, print_all=("All_Dimensions" in pre_process.args))
-
-        if argument == "remove_all" :
-            return functools.partial(cls.remove_area, s=command, remove_all=True)
-
-        if "Volumearea_Name" in pre_process.args :
-            return functools.partial(cls.remove_area, s=command,
-                name=Quotation_String_Transfor(pre_process.args["Volumearea_Name"][0]))
-        return functools.partial(cls.remove_area, s=command, pos_get=pre_process.positions[0])
-
-    @staticmethod
-    def __manager__(game:MinecraftSimulator) -> dict :
-        world = game.MinecraftWorld
-        if not hasattr(world, "VolumeArea") : world.VolumeArea = {}
-        return world.VolumeArea
-
-    def add_area(context:CommandContext, game:MinecraftSimulator, s:str, volume_id:str, from_pos:PosCallFunction,
-                 to_pos:PosCallFunction, name:str) :
-        volume_area = volumearea.__manager__(game)
-        if name in volume_area :
-            return CommandResult(False, s, "已存在功能域 %s" % name, [context])
-
-        start_pos = [math.floor(i) for i in from_pos(context)]
-        end_pos = [math.floor(i) for i in to_pos(context)]
-        for index in range(3) :
-            if start_pos[index] > end_pos[index] : start_pos[index], end_pos[index] = end_pos[index], start_pos[index]
-
-        volume_area[name] = {"dimension":context.dimension.Identifier, "id":volume_id,
-            "effect_area":[(start_pos[0], start_pos[2]), (end_pos[0], end_pos[2])]}
-        temp = string.Template("成功添加了功能域 $name").substitute(name=name)
-        return CommandResult(True, s, temp, [context])
-
-    def print_area(context:CommandContext, game:MinecraftSimulator, s:str, print_all:bool=False) :
-        volume_area = volumearea.__manager__(game)
-        temp1 = string.Template("维度 $dimension 功能域 $name : $pos1 ~ $pos2")
-
-        text_list = []
-        for identifier, area in volume_area.items() :
-            if not print_all and area["dimension"] != context.dimension.Identifier : continue
-            text_list.append(temp1.substitute(dimension=area["dimension"], name=identifier,
-                pos1=tuple(area["effect_area"][0]), pos2=tuple(area["effect_area"][1])))
-
-        if text_list : return CommandResult(True, s, string.Template("$len 个功能域正在运行：\n$detial").substitute(
-            len=len(text_list), detial="\n".join(text_list)), [context])
-        return CommandResult(True, s, string.Template("$len 个功能域正在运行").substitute(len=len(text_list)), [context])
-
-    def remove_area(context:CommandContext, game:MinecraftSimulator, s:str, pos_get:PosCallFunction=None,
-                    name:str=None, remove_all:bool=None) :
-        volume_area = volumearea.__manager__(game)
-        remove_list = []
-
-        if pos_get is not None :
-            start_pos = [math.floor(i) for i in pos_get(context)]
-            for identifier, area in volume_area.items() :
-                if not(area["effect_area"][0][0] <= start_pos[0] <= area["effect_area"][1][0]) : continue
-                if not(area["effect_area"][0][1] <= start_pos[2] <= area["effect_area"][1][1]) : continue
-                remove_list.append(identifier)
-            if not remove_list :
-                return CommandResult(False, s, "%s 没有可以记录的功能域" % (tuple(start_pos), ), [context])
-
-        if name is not None :
-            if name not in volume_area : return CommandResult(False, s, "不存在功能域 %s" % name, [context])
-            remove_list.append(name)
-
-        if remove_all : remove_list.extend(list(volume_area))
-        for identifier in remove_list : del volume_area[identifier]
-
-        temp = string.Template("已移除功能域：$name").substitute(name=", ".join(remove_list))
-        return CommandResult(True, s, temp, [context])
-
 class tell :
     """
     /tell|msg|w <目标: 玩家选择器> <消息>
@@ -1091,9 +1072,24 @@ class tell :
 
         executer = context.executer
         temp = string.Template("$player1 向以下玩家发送了悄悄话：\n$player2\n$msg").substitute(
-            player1 = str(executer) if isinstance(executer, Entity) else "服务器",
+            player1 = str(executer),
             player2 = ", ".join(str(i) for i in entity_list), msg=msg(context, game))
         return CommandResult(True, s, temp, [context]).set_affected_entities(entity_list)
+
+class volumearea :
+    """
+    /volumearea add <功能域ID> <起点> <终点> <名称>
+    /volumearea list [all-dimensions]
+    /volumearea remove <名称|坐标>
+    /volumearea remove_all
+
+    注：模拟器没有功能域（volume area）子系统，这里记录在 MinecraftWorld.VolumeArea 上，
+        只做模拟反馈，不参与存档序列化，也不校验功能域 ID 是否存在。
+    """
+
+    @classmethod
+    def __compiler__(cls, _game:MinecraftSimulator, pre_process:CommandPerProcess) :
+        raise CompileError("volumearea 命令已被移除")
 
 class weather :
     """
@@ -1109,21 +1105,17 @@ class weather :
         argument = pre_process.args["Argument"][0]
         if argument == "query" : return functools.partial(cls.query, s=command)
 
-        return functools.partial(cls.set, s=command, weather_name=argument,
-            duration = pre_process.args.get("Duration", (None, ))[0])
+        return functools.partial(cls.set, s=command, weather_name=argument)
 
     def query(context:CommandContext, game:MinecraftSimulator, s:str) :
         temp = string.Template("当前的天气：$weather").substitute(weather=game.MinecraftWorld.WeatherType)
         return CommandResult(True, s, temp, [context])
 
-    def set(context:CommandContext, game:MinecraftSimulator, s:str, weather_name:Literal["clear", "rain", "thunder"],
-            duration:int=None) :
+    def set(context:CommandContext, game:MinecraftSimulator, s:str, weather_name:Literal["clear", "rain", "thunder"]) :
         world = game.MinecraftWorld
         world.WeatherType = weather_name
-        world.WeatherDuration = int(random.randint(10000, 30000) if duration is None else duration)
 
-        temp = string.Template("将天气更改为 $weather（持续 $duration 刻）").substitute(
-            weather=world.WeatherType, duration=world.WeatherDuration)
+        temp = string.Template("将天气更改为 $weather").substitute(weather=world.WeatherType)
         return CommandResult(True, s, temp, [context])
 
 class xp :
@@ -1140,8 +1132,9 @@ class xp :
     def __compiler__(cls, _game:MinecraftSimulator, pre_process:CommandPerProcess) :
         from .selector import is_player_only_selector
         command = pre_process.parser_result.command
-        XP_Value = pre_process.args.get("Amount", (None, ))[0]
-        XPLevelValue = pre_process.args.get("AmountLevel", (None, ))[0]
+        args = pre_process.args
+        level_value = args.get("AmountLevel", (None, ))[0]
+        point_value = args.get("Amount", (None, ))[0]
 
         entity_func:SelectorCallFunction = None
         if pre_process.selectors :
@@ -1150,12 +1143,15 @@ class xp :
             if not is_player_only_selector(entity_func) :
                 raise CompileError("选择器是非玩家类型", func_token_index[0], func_token_index[0])
 
-        return functools.partial(cls.modify_level if XP_Value is None else cls.modify_point, s=command,
-            entity_get=entity_func, value=value)
+        if level_value is not None :
+            return functools.partial(cls.modify_level, s=command, entity_get=entity_func, value=int(level_value))
+        if point_value <= 0 : raise CompileError("经验数量需要正数")
+        return functools.partial(cls.modify_point, s=command, entity_get=entity_func, value=int(point_value))
 
     def modify_level(context:CommandContext, game:MinecraftSimulator, s:str, entity_get:SelectorCallFunction=None,
-                     value:int=0) :
-        entity_list = __target_list__(context, game, entity_get)
+            value:int=0) :
+        if entity_get is not None : entity_list = entity_get(context, game)
+        else : entity_list = [context.executer] if isinstance(context.executer, Entity) else []
         player_list:List[Player] = [i for i in entity_list if isinstance(i, Player)]
         if not player_list : return CommandResult(False, s, "没有与目标选择器匹配的目标", [context])
 
@@ -1168,7 +1164,8 @@ class xp :
 
     def modify_point(context:CommandContext, game:MinecraftSimulator, s:str, entity_get:SelectorCallFunction=None,
                      value:int=0) :
-        entity_list = __target_list__(context, game, entity_get)
+        if entity_get is not None : entity_list = entity_get(context, game)
+        else : entity_list = [context.executer] if isinstance(context.executer, Entity) else []
         player_list:List[Player] = [i for i in entity_list if isinstance(i, Player)]
         if not player_list : return CommandResult(False, s, "没有与目标选择器匹配的目标", [context])
 

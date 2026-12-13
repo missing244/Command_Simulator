@@ -1,7 +1,7 @@
 from . import nbt, MCBELab, MinecraftSimulator
 from .. import Constants, python_numpy as np
-import random, copy, types, os, json, math, array, itertools, functools
-from typing import List, Dict, Union, Literal, Tuple, TypedDict, Generator, Set, Optional
+import types, os, json, math
+from typing import List, Dict, Union, Literal, Tuple, TypedDict, Optional
 
 ContainerNBT_ID = {"minecraft:chest": 27, "minecraft:trapped_chest": 27, "minecraft:lit_blast_furnace": 4, 
     "minecraft:hopper": 5, "minecraft:shulker_box": 27, "minecraft:undyed_shulker_box": 27, 
@@ -54,10 +54,7 @@ if "BlockComponent" :
                 slot = slot_tag.value
                 if not(0 <= slot < self.Container.Size): continue
 
-                item_tag = entry.get("Item")
-                if item_tag is None: continue
-
-                item = ItemStack.deserialization(item_tag)
+                item = ItemStack.deserialization(entry)
                 if item is not None: self.Container.set_item(slot, item)
 
             return self
@@ -67,7 +64,8 @@ if "BlockComponent" :
             for slot, item in enumerate(self.Container.Items):
                 item_data = nbt.TAG_Compound()
                 item_data["Slot"] = nbt.TAG_Byte(slot)
-                if item is not None : item_data["Item"] = item.serialization()
+                if item is None : continue
+                for i,j in item.serialization().items() : item_data[i]  = j
                 items_list.append(item_data)
             nbt_obj["Items"] = items_list
 
@@ -91,7 +89,8 @@ if "BlockComponent" :
             nbt_obj["CustomName"] = nbt.TAG_String(self.CustomName)
             nbt_obj["LastExecution"] = nbt.TAG_Long(self.LastExecution)
             nbt_obj["TickDelay"] = nbt.TAG_Int(self.TickDelay)
-            nbt_obj["Auto"] = nbt.TAG_Byte(self.Auto)
+            nbt_obj["conditionalMode"] = nbt.TAG_Byte(self.Block.Permutation.states.get("conditional_bit", False))
+            nbt_obj["auto"] = nbt.TAG_Byte(self.Auto)
 
         def from_nbt(self, nbt_obj:nbt.TAG_Compound) -> "BlockCommandComponent":
             """从 NBT 复合标签读取数据，更新组件状态"""
@@ -105,7 +104,7 @@ if "BlockComponent" :
             if isinstance(last_tag, nbt.TAG_Long): self.LastExecution = last_tag.value
             delay_tag = nbt_obj.get("TickDelay")
             if isinstance(delay_tag, nbt.TAG_Int): self.TickDelay = delay_tag.value
-            auto_tag = nbt_obj.get("Auto")
+            auto_tag = nbt_obj.get("auto")
             if isinstance(auto_tag, nbt.TAG_Byte): self.Auto = bool(auto_tag.value)
 
             return self
@@ -163,15 +162,17 @@ class Block:
 
 
     def serialization(self) :
-        node = nbt.NBT_Builder()
-        nbt_data = node.compound(
-            x = node.int(self.x),
-            y = node.int(self.y),
-            z = node.int(self.z) ).build()
-        for _comp in self.__Component.values() : _comp.from_nbt(nbt_data)
+        nbt_data = MCBELab.GenerateBlockEntityNBT(self.Permutation.name)
+        # 普通方块没有方块实体模板：仍返回带坐标的空复合标签，保证序列化/反序列化可逆
+        if nbt_data is None : nbt_data = nbt.TAG_Compound()
+        nbt_data["x"] = nbt.TAG_Int(self.x)
+        nbt_data["y"] = nbt.TAG_Int(self.y)
+        nbt_data["z"] = nbt.TAG_Int(self.z)
+        for _comp in self.__Component.values() : _comp.to_nbt(nbt_data)
         return nbt_data
 
     def deserialization(self, nbt_data:nbt.TAG_Compound) :
+        if not isinstance(nbt_data, nbt.TAG_Compound) : return self
         if "x" not in nbt_data or "y" not in nbt_data or "z" not in nbt_data :
             return None
         self.x = nbt_data["x"].value
